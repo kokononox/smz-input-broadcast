@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.IO.Ports;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -38,18 +41,23 @@ internal sealed class MainForm : Form
     {
         AutoSize = true,
         MaximumSize = new Size(600, 0),
-        Text = "Broadcast is off. When started, keyboard and mouse input is mirrored until stopped. Ctrl+Shift+F12 is the emergency stop."
+        Text = "Broadcast is off. When started, keyboard/mouse and coordinates from C:\\temp\\smz_coords.txt are mirrored. Ctrl+Shift+F12 is the emergency stop."
     };
 
     private SerialPort? _serial;
     private MirrorTransport? _transport;
     private IntPtr _rawBuffer;
-    private bool _capturing;
+    private volatile bool _capturing;
     private readonly bool[] _keysDown = new bool[256];
     private byte _modifiers;
     private byte _mouseButtons;
     private bool _absolutePositionReady;
     private int _absoluteX, _absoluteY;
+    private const string CoordinateSourcePath = @"C:\temp\smz_coords.txt";
+    private readonly object _coordinateLock = new();
+    private FileSystemWatcher? _coordinateWatcher;
+    private System.Windows.Forms.Timer? _coordinateRefreshTimer;
+    private int? _lastCoordinateX, _lastCoordinateY, _lastCoordinateZ;
 
     public MainForm()
     {
@@ -91,6 +99,7 @@ internal sealed class MainForm : Form
         Shown += (_, _) => RefreshPorts();
         FormClosing += (_, _) => Disconnect();
         _rawBuffer = Marshal.AllocHGlobal(256);
+        InitializeCoordinateSource();
     }
 
     private void RefreshPorts()
@@ -168,6 +177,7 @@ internal sealed class MainForm : Form
         _absolutePositionReady = false;
         _transport.Start();
         _capturing = true;
+        SendCoordinateFile();
         bool hotkeyOk = RegisterHotKey(Handle, HotkeyId, ModControl | ModShift, VkF12);
         _start.Enabled = false;
         _stop.Enabled = true;
@@ -349,6 +359,78 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void InitializeCoordinateSource()
+    {
+        string directory = Path.GetDirectoryName(CoordinateSourcePath)!;
+        try
+        {
+            Directory.CreateDirectory(directory);
+            _coordinateWatcher = new FileSystemWatcher(directory, Path.GetFileName(CoordinateSourcePath))
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                IncludeSubdirectories = false
+            };
+            _coordinateWatcher.Changed += (_, _) => SendCoordinateFile();
+            _coordinateWatcher.Created += (_, _) => SendCoordinateFile();
+            _coordinateWatcher.Renamed += (_, _) => SendCoordinateFile();
+            _coordinateWatcher.Error += (_, e) => SetStatus("Coordinate file watcher error: " + e.GetException().Message);
+            _coordinateWatcher.EnableRaisingEvents = true;
+
+            // Periodic refresh heals an occasional lost coordinate frame without changing HID state.
+            _coordinateRefreshTimer = new System.Windows.Forms.Timer { Interval = 100 };
+            _coordinateRefreshTimer.Tick += (_, _) => SendCoordinateFile(force: true);
+            _coordinateRefreshTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            _coordinateWatcher?.Dispose();
+            _coordinateWatcher = null;
+            SetStatus("Coordinate file source unavailable: " + ex.Message);
+        }
+    }
+
+    private void SendCoordinateFile(bool force = false)
+    {
+        if (!_capturing || _transport is null) return;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(CoordinateSourcePath)) return;
+                string? line = File.ReadLines(CoordinateSourcePath).FirstOrDefault();
+                if (string.IsNullOrWhiteSpace(line)) return;
+                string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length != 3 ||
+                    !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x) ||
+                    !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y) ||
+                    !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int z))
+                {
+                    SetStatus("Coordinate input must be three signed integers in 0.01-unit scale: x y z.");
+                    return;
+                }
+
+                lock (_coordinateLock)
+                {
+                    if (!force && _lastCoordinateX == x && _lastCoordinateY == y && _lastCoordinateZ == z) return;
+                    _lastCoordinateX = x;
+                    _lastCoordinateY = y;
+                    _lastCoordinateZ = z;
+                }
+                _transport.EnqueueCoordinate(x, y, z);
+                return;
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(20);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Coordinate input error: " + ex.Message);
+                return;
+            }
+        }
+    }
+
     private byte[] BuildStateSnapshot()
     {
         byte[] payload = new byte[9];
@@ -431,6 +513,9 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             Disconnect();
+            _coordinateRefreshTimer?.Stop();
+            _coordinateRefreshTimer?.Dispose();
+            _coordinateWatcher?.Dispose();
             if (_rawBuffer != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(_rawBuffer);
@@ -527,6 +612,16 @@ internal sealed class MirrorTransport : IDisposable
             Volatile.Write(ref _latestStateSnapshot, payload);
         int generation = Volatile.Read(ref _generation);
         EnqueueCore(payload, generation);
+    }
+
+    public void EnqueueCoordinate(int xHundredths, int yHundredths, int zHundredths)
+    {
+        byte[] payload = new byte[13];
+        payload[0] = 0x0A;
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(1, 4), xHundredths);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(5, 4), yHundredths);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(9, 4), zHundredths);
+        Enqueue(payload);
     }
 
     private void EnqueueCore(byte[] payload, int generation)

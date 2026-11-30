@@ -21,6 +21,7 @@
 #define FRAME_VERSION 1u
 #define FRAME_TYPE_EVENT 1u
 #define FRAME_TYPE_ACK 2u
+#define FRAME_TYPE_COORDINATE 3u
 #define FRAME_HEADER_SIZE 11u
 #define FRAME_CRC_SIZE 2u
 #define MAX_PAYLOAD_SIZE 16u
@@ -32,6 +33,8 @@
 #define EVENT_MOUSE_WHEEL 0x04u
 #define EVENT_HEARTBEAT 0x05u
 #define EVENT_STATE_SNAPSHOT 0x07u
+#define EVENT_COORD_SYNC 0x0Au
+#define COORD_SYNC_PAYLOAD_SIZE 13u /* event byte + x/y/z signed int32 LE */
 #define TEST_EVENT_KIND 0x7Eu
 #define TEST_PAYLOAD_SIZE 8u
 #define TEST_PATTERN0 0xA5u
@@ -69,6 +72,12 @@ static int32_t pending_vertical_wheel;
 static int32_t pending_horizontal_wheel;
 static uint32_t last_valid_event_us;
 static bool link_timed_out;
+static uint8_t latest_coordinate_payload[COORD_SYNC_PAYLOAD_SIZE];
+static uint16_t latest_coordinate_sequence;
+static uint32_t latest_coordinate_timestamp_us;
+static bool coordinate_valid;
+static bool coordinate_dirty;
+static bool cdc_connected_previous;
 
 static uint16_t get_u16_le(uint8_t const *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -119,6 +128,30 @@ static void send_frame(uint8_t type, uint16_t sequence, uint32_t timestamp_us,
     put_u16_le(&bytes[FRAME_HEADER_SIZE + payload_length], crc);
     uart_write_blocking(LINK_UART, bytes,
                         FRAME_HEADER_SIZE + payload_length + FRAME_CRC_SIZE);
+}
+
+static void service_coordinate_cdc(void) {
+    if (!armed || !coordinate_valid || !coordinate_dirty || !tud_cdc_connected()) return;
+
+    uint8_t bytes[MAX_FRAME_SIZE];
+    const uint8_t payload_length = COORD_SYNC_PAYLOAD_SIZE;
+    const uint16_t frame_size = (uint16_t)(FRAME_HEADER_SIZE + payload_length + FRAME_CRC_SIZE);
+    bytes[0] = FRAME_SYNC0;
+    bytes[1] = FRAME_SYNC1;
+    bytes[2] = FRAME_VERSION;
+    bytes[3] = FRAME_TYPE_COORDINATE;
+    put_u16_le(&bytes[4], latest_coordinate_sequence);
+    bytes[6] = payload_length;
+    put_u32_le(&bytes[7], latest_coordinate_timestamp_us);
+    memcpy(&bytes[FRAME_HEADER_SIZE], latest_coordinate_payload, payload_length);
+    const uint16_t crc = crc16_ccitt(&bytes[2], 9u + payload_length);
+    put_u16_le(&bytes[FRAME_HEADER_SIZE + payload_length], crc);
+
+    if (tud_cdc_write_available() < frame_size) return;
+    if (tud_cdc_write(bytes, frame_size) == frame_size) {
+        tud_cdc_write_flush();
+        coordinate_dirty = false;
+    }
 }
 
 static bool parser_feed(FrameParser *parser, uint8_t byte, Frame *frame) {
@@ -206,6 +239,8 @@ static bool valid_event(Frame const *frame) {
                 if (frame->payload[i] >= 0xE0u) return false;
             }
             return true;
+        case EVENT_COORD_SYNC:
+            return frame->payload_length == COORD_SYNC_PAYLOAD_SIZE;
         default:
             return false;
     }
@@ -289,6 +324,10 @@ static void mark_release_all(void) {
 static void update_arm_state(bool new_state, uint32_t now_us) {
     if (armed == new_state) return;
     armed = new_state;
+    if (!new_state) {
+        coordinate_valid = false;
+        coordinate_dirty = false;
+    }
     mark_release_all();
     last_valid_event_us = now_us;
     link_timed_out = false;
@@ -383,6 +422,13 @@ static void process_event(Frame const *frame) {
         }
         case EVENT_STATE_SNAPSHOT:
             handle_state_snapshot(p);
+            break;
+        case EVENT_COORD_SYNC:
+            memcpy(latest_coordinate_payload, p, COORD_SYNC_PAYLOAD_SIZE);
+            latest_coordinate_sequence = frame->sequence;
+            latest_coordinate_timestamp_us = frame->timestamp_us;
+            coordinate_valid = true;
+            coordinate_dirty = true;
             break;
         default:
             break; /* Heartbeat keeps the watchdog alive but has no HID effect. */
@@ -535,10 +581,18 @@ int main(void) {
         if (armed && !link_timed_out &&
             (uint32_t)(now_us - last_valid_event_us) > LINK_TIMEOUT_US) {
             mark_release_all();
+            coordinate_valid = false;
+            coordinate_dirty = false;
             link_timed_out = true;
         }
 
         service_hid();
+        bool cdc_connected = tud_cdc_connected();
+        if (cdc_connected && !cdc_connected_previous && coordinate_valid) {
+            coordinate_dirty = true;
+        }
+        cdc_connected_previous = cdc_connected;
+        service_coordinate_cdc();
         if ((uint32_t)(now_us - last_led_us) >= 150000u) {
             last_led_us = now_us;
             if (!armed) {

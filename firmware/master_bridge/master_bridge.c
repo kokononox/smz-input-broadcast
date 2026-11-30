@@ -26,6 +26,8 @@
 #define EVENT_MOUSE_WHEEL 0x04u
 #define EVENT_HEARTBEAT 0x05u
 #define EVENT_STATE_SNAPSHOT 0x07u
+#define EVENT_COORD_SYNC 0x0Au
+#define COORD_SYNC_PAYLOAD_SIZE 13u /* type + three signed int32 values, little-endian */
 
 typedef struct {
     uint8_t bytes[MAX_FRAME_SIZE];
@@ -70,6 +72,8 @@ static bool valid_event(const uint8_t *payload, uint8_t length) {
                 if (payload[i] >= 0xE0u) return false;
             }
             return true;
+        case EVENT_COORD_SYNC:
+            return length == COORD_SYNC_PAYLOAD_SIZE;
         default:
             return false;
     }

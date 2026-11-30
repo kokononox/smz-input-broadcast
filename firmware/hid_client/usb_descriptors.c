@@ -3,7 +3,9 @@
 
 #define REPORT_ID_KEYBOARD 1u
 #define REPORT_ID_MOUSE 2u
-#define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN)
+#define ITF_NUM_CDC 0u
+#define ITF_NUM_HID 2u
+#define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN)
 
 static tusb_desc_device_t const device_descriptor = {
     .bLength = sizeof(tusb_desc_device_t),
@@ -55,10 +57,11 @@ static uint8_t const hid_report_descriptor[] = {
 };
 
 static uint8_t const configuration_descriptor[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 1, 0, CONFIG_TOTAL_LEN,
+    TUD_CONFIG_DESCRIPTOR(1, 3, 0, CONFIG_TOTAL_LEN,
                           TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
-    TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE,
-                       sizeof(hid_report_descriptor), 0x81, 16, 1)
+    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 4, 0x81, 8, 0x02, 0x82, 64),
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID, 0, HID_ITF_PROTOCOL_NONE,
+                       sizeof(hid_report_descriptor), 0x83, 16, 1)
 };
 
 uint8_t const *tud_descriptor_device_cb(void) {
@@ -78,7 +81,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t language_id) {
     (void)language_id;
     static uint16_t descriptor[32];
     static char const *const strings[] = {
-        "", "SMZ Prototype", "SMZ HID Client", "0001"
+        "", "SMZ Prototype", "SMZ HID + Coordinate CDC", "0001", "SMZ Coordinate CDC"
     };
 
     if (index == 0) {

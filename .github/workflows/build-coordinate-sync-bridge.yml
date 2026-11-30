@@ -1,0 +1,86 @@
+name: Build coordinate sync bridge
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/coordinate-sync-bridge-v1]
+    paths:
+      - "firmware/master_bridge/**"
+      - "firmware/hid_client/**"
+      - "windows/MirrorMaster/**"
+      - "windows/CoordinateSyncClient/**"
+      - "docs/coordinate-sync-bridge.fa.md"
+      - ".github/workflows/build-coordinate-sync-bridge.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+      - name: Check out Pico SDK
+        uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: 2.3.1
+          path: pico-sdk
+          submodules: recursive
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi cmake ninja-build
+      - name: Configure Pico SDK path
+        run: echo "PICO_SDK_PATH=$GITHUB_WORKSPACE/pico-sdk" >> "$GITHUB_ENV"
+      - name: Build Master bridge UF2
+        run: |
+          cmake -S firmware/master_bridge -B build/master-bridge -G Ninja -DPICO_BOARD=pico
+          cmake --build build/master-bridge --parallel 2
+      - name: Build HID plus coordinate CDC client UF2
+        run: |
+          cmake -S firmware/hid_client -B build/hid-client -G Ninja -DPICO_BOARD=pico
+          cmake --build build/hid-client --parallel 2
+      - name: Upload Master bridge UF2
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMZ-Mirror-Master-Bridge-UF2
+          path: build/master-bridge/smz_master_bridge.uf2
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload HID plus CDC Client UF2
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMZ-HID-Client-CDC-UF2
+          path: build/hid-client/smz_hid_client.uf2
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows-apps:
+    runs-on: windows-latest
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Publish Mirror Master
+        run: dotnet publish windows/MirrorMaster/MirrorMaster.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/mirror-master
+      - name: Publish Coordinate Sync Client
+        run: dotnet publish windows/CoordinateSyncClient/CoordinateSyncClient.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/coordinate-sync-client
+      - name: Upload Mirror Master
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMZ-Windows-Mirror-Master-Coordinate-Source
+          path: artifacts/mirror-master/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload Coordinate Sync Client
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMZ-Coordinate-Sync-Client
+          path: artifacts/coordinate-sync-client/
+          if-no-files-found: error
+          retention-days: 14
