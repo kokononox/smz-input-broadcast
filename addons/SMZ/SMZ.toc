@@ -1,0 +1,8 @@
+## Interface: 120105
+## Title: SMZ
+## Notes: Shows local game status and adds a minimap button.
+## Author: SMZ
+## Version: 0.4.3
+## Category: Utility
+## SavedVariables: SMZDB
+SMZ.lua
