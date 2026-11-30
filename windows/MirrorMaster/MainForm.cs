@@ -493,6 +493,7 @@ internal sealed class MirrorTransport : IDisposable
     private int _generation;
     private int _sequence;
     private int _queuedCount;
+    private byte[] _latestStateSnapshot = new byte[] { 0x07, 0, 0, 0, 0, 0, 0, 0, 0 };
     private int _forceRelease;
     private int _faultReported;
 
@@ -512,14 +513,18 @@ internal sealed class MirrorTransport : IDisposable
         Interlocked.Exchange(ref _queuedCount, 0);
         int generation = Interlocked.Increment(ref _generation);
         _releaseSent.Reset();
+        byte[] releaseSnapshot = new byte[] { 0x07, 0, 0, 0, 0, 0, 0, 0, 0 };
+        Volatile.Write(ref _latestStateSnapshot, releaseSnapshot);
         _active = true;
-        EnqueueCore(new byte[] { 0x07, 0, 0, 0, 0, 0, 0, 0, 0 }, generation);
+        EnqueueCore(releaseSnapshot, generation);
         _wake.Set();
     }
 
     public void Enqueue(byte[] payload)
     {
         if (!_active || payload.Length == 0 || payload.Length > 16) return;
+        if (payload[0] == 0x07)
+            Volatile.Write(ref _latestStateSnapshot, payload);
         int generation = Volatile.Read(ref _generation);
         EnqueueCore(payload, generation);
     }
@@ -541,6 +546,7 @@ internal sealed class MirrorTransport : IDisposable
 
     public void StopAndRelease()
     {
+        Volatile.Write(ref _latestStateSnapshot, new byte[] { 0x07, 0, 0, 0, 0, 0, 0, 0, 0 });
         _active = false;
         Interlocked.Increment(ref _generation);
         while (_queue.TryDequeue(out _)) { }
@@ -591,7 +597,7 @@ internal sealed class MirrorTransport : IDisposable
     private void WriterLoop()
     {
         byte[] batch = new byte[MaxBatchBytes];
-        long nextHeartbeat = Stopwatch.GetTimestamp();
+        long nextSnapshot = Stopwatch.GetTimestamp();
         while (_running)
         {
             if (Interlocked.Exchange(ref _forceRelease, 0) != 0)
@@ -607,7 +613,7 @@ internal sealed class MirrorTransport : IDisposable
                     _releaseSent.Set();
                     ReportFault("Release frame could not be sent: " + ex.Message);
                 }
-                nextHeartbeat = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 10;
+                nextSnapshot = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 10;
                 continue;
             }
 
@@ -625,15 +631,16 @@ internal sealed class MirrorTransport : IDisposable
             }
 
             long now = Stopwatch.GetTimestamp();
-            if (_active && now >= nextHeartbeat)
+            if (_active && now >= nextSnapshot)
             {
-                byte[] heartbeat = BuildFrame(new byte[] { 0x05 });
-                if (used + heartbeat.Length <= batch.Length)
+                // Refresh the receiver's complete key/button state so a lost release frame self-heals.
+                byte[] snapshot = BuildFrame(Volatile.Read(ref _latestStateSnapshot));
+                if (used + snapshot.Length <= batch.Length)
                 {
-                    Buffer.BlockCopy(heartbeat, 0, batch, used, heartbeat.Length);
-                    used += heartbeat.Length;
+                    Buffer.BlockCopy(snapshot, 0, batch, used, snapshot.Length);
+                    used += snapshot.Length;
                 }
-                nextHeartbeat = now + Stopwatch.Frequency / 10;
+                nextSnapshot = now + Stopwatch.Frequency / 10;
             }
 
             if (used != 0)
