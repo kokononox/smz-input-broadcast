@@ -106,7 +106,11 @@ local function FormatNumber(value, decimals)
     if type(value) ~= "number" then
         return "—"
     end
-    return string.format("%.*f", decimals or 2, value)
+    -- WoW's Lua string.format does not accept dynamic precision via %.*f.
+    local digits = math.floor(tonumber(decimals) or 2)
+    digits = math.max(0, math.min(digits, 6))
+    local format = "%" .. "." .. tostring(digits) .. "f"
+    return string.format(format, value)
 end
 
 local function CreateStatusCell(parent, label, x, y)
