@@ -16,6 +16,11 @@ local state = {
     displayElapsed = 0,
 }
 
+local settings = nil
+local minimapButton = nil
+local optionsFrame = nil
+local UpdatePanel
+
 local function SafeCall(fn, ...)
     if type(fn) ~= "function" then
         return false
@@ -192,12 +197,17 @@ local function CreatePanel()
     note:SetTextColor(1, 0.75, 0.25)
     frame.NoteText = note
 
+    local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    closeButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -2)
+    closeButton:SetScript("OnClick", function() frame:Hide() end)
+
+    frame:SetClampedToScreen(true)
     frame:Hide()
     return frame
 end
 local panel = CreatePanel()
 
-local function UpdatePanel()
+UpdatePanel = function()
     if not panel:IsShown() then
         return
     end
@@ -266,6 +276,226 @@ local function UpdatePanel()
     -- This is deliberately gray until a real MirrorMaster/Pico transport exists.
     SetStatusCell(panel.BridgeCell, "NOT CONNECTED", 0.62, 0.66, 0.7)
 end
+
+local function PositionMinimapButton()
+    if not minimapButton or not Minimap then
+        return
+    end
+    local angle = math.rad((settings and settings.minimapAngle) or 225)
+    local radius = math.min(Minimap:GetWidth(), Minimap:GetHeight()) * 0.5 + 8
+    minimapButton:ClearAllPoints()
+    minimapButton:SetPoint("CENTER", Minimap, "CENTER",
+        math.cos(angle) * radius, math.sin(angle) * radius)
+end
+
+local function UpdateMinimapButtonVisibility()
+    if not minimapButton then
+        return
+    end
+    if settings and settings.showMinimapButton then
+        PositionMinimapButton()
+        minimapButton:Show()
+    else
+        minimapButton:Hide()
+    end
+end
+
+local function TogglePanel()
+    if panel:IsShown() then
+        panel:Hide()
+    else
+        panel:Show()
+        UpdatePanel()
+    end
+end
+
+local function CreateOptionsFrame()
+    if optionsFrame then
+        return optionsFrame
+    end
+
+    local frame = CreateFrame("Frame", "SMZCoordTelemetryOptionsFrame", UIParent)
+    frame:SetSize(360, 170)
+    frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    frame:SetFrameStrata("DIALOG")
+    frame:EnableMouse(true)
+    frame:SetMovable(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    frame:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    frame:SetClampedToScreen(true)
+
+    local background = frame:CreateTexture(nil, "BACKGROUND")
+    background:SetAllPoints()
+    background:SetColorTexture(0.035, 0.045, 0.065, 0.98)
+
+    local accent = frame:CreateTexture(nil, "ARTWORK")
+    accent:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+    accent:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+    accent:SetHeight(4)
+    accent:SetColorTexture(0.12, 0.55, 0.82, 1)
+
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -14)
+    title:SetText("SMZ TELEMETRY SETTINGS")
+
+    local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    closeButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -2)
+    closeButton:SetScript("OnClick", function() frame:Hide() end)
+
+    local function AddCheckbox(label, y, getValue, setValue)
+        local check = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+        check:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, y)
+        check:SetChecked(getValue())
+        check:SetScript("OnClick", function(self)
+            setValue(self:GetChecked() == true)
+        end)
+
+        local text = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        text:SetPoint("LEFT", check, "RIGHT", 3, 0)
+        text:SetText(label)
+        text:SetTextColor(0.9, 0.92, 0.96)
+        return check
+    end
+
+    AddCheckbox("Show minimap button", -54,
+        function() return settings.showMinimapButton end,
+        function(value)
+            settings.showMinimapButton = value
+            UpdateMinimapButtonVisibility()
+        end)
+
+    AddCheckbox("Show status window when logging in", -92,
+        function() return settings.showPanelOnLogin end,
+        function(value) settings.showPanelOnLogin = value end)
+
+    local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hint:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 14, 12)
+    hint:SetText("Minimap: left-click opens status; right-click opens settings; drag to move.")
+    hint:SetTextColor(0.72, 0.76, 0.82)
+
+    frame:Hide()
+    optionsFrame = frame
+    return frame
+end
+
+local function ToggleOptions()
+    if not optionsFrame then
+        return
+    end
+    if optionsFrame:IsShown() then
+        optionsFrame:Hide()
+    else
+        optionsFrame:Show()
+    end
+end
+
+local function UpdateMinimapAngleFromCursor()
+    if not minimapButton or not Minimap or not settings then
+        return
+    end
+    local centerX, centerY = Minimap:GetCenter()
+    if not centerX or not centerY then
+        return
+    end
+    local scale = UIParent:GetEffectiveScale()
+    local cursorX, cursorY = GetCursorPosition()
+    local angle = math.deg(math.atan2(cursorY / scale - centerY, cursorX / scale - centerX))
+    if angle < 0 then
+        angle = angle + 360
+    end
+    settings.minimapAngle = angle
+    PositionMinimapButton()
+end
+
+local function CreateMinimapButton()
+    if minimapButton or not Minimap then
+        return minimapButton
+    end
+
+    local button = CreateFrame("Button", "SMZCoordTelemetryMinimapButton", Minimap)
+    button:SetSize(32, 32)
+    button:SetFrameStrata("MEDIUM")
+    button:SetFrameLevel(Minimap:GetFrameLevel() + 8)
+    button:EnableMouse(true)
+    button:RegisterForClicks("AnyUp")
+    button:RegisterForDrag("LeftButton")
+
+    local icon = button:CreateTexture(nil, "BACKGROUND")
+    icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
+    icon:SetSize(18, 18)
+    icon:SetPoint("CENTER", button, "CENTER", 0, 0)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+    local border = button:CreateTexture(nil, "OVERLAY")
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    border:SetAllPoints(button)
+
+    button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    button:SetScript("OnClick", function(self, mouseButton)
+        if self.wasDragged then
+            return
+        elseif mouseButton == "RightButton" then
+            ToggleOptions()
+        else
+            TogglePanel()
+        end
+    end)
+    button:SetScript("OnDragStart", function(self)
+        self.isDragging = true
+        self.wasDragged = true
+        self:SetScript("OnUpdate", UpdateMinimapAngleFromCursor)
+    end)
+    button:SetScript("OnDragStop", function(self)
+        self.isDragging = false
+        self:SetScript("OnUpdate", nil)
+        UpdateMinimapAngleFromCursor()
+        C_Timer.After(0.2, function()
+            if minimapButton then
+                minimapButton.wasDragged = false
+            end
+        end)
+    end)
+    button:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("SMZ Coordinate Telemetry", 0.3, 0.75, 1)
+        GameTooltip:AddLine("Left-click: show or hide status", 1, 1, 1)
+        GameTooltip:AddLine("Right-click: settings", 1, 1, 1)
+        GameTooltip:AddLine("Drag: move around minimap", 0.8, 0.8, 0.8)
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    minimapButton = button
+    PositionMinimapButton()
+    return button
+end
+
+local function InitializeSettings()
+    if settings then
+        return
+    end
+    local saved = _G.SMZCoordTelemetryDB
+    if type(saved) ~= "table" then
+        saved = {}
+        _G.SMZCoordTelemetryDB = saved
+    end
+    if saved.showMinimapButton == nil then
+        saved.showMinimapButton = true
+    end
+    if saved.showPanelOnLogin == nil then
+        saved.showPanelOnLogin = false
+    end
+    if type(saved.minimapAngle) ~= "number" then
+        saved.minimapAngle = 225
+    end
+    settings = saved
+
+    CreateOptionsFrame()
+    CreateMinimapButton()
+    UpdateMinimapButtonVisibility()
+end
+
 local function StartSampling()
     if state.ticker then
         return
@@ -326,7 +556,9 @@ SlashCmdList.SMZCOORDTELEMETRY = function(message)
         panel:Show()
         UpdatePanel()
     elseif command == "toggle" then
-        if panel:IsShown() then panel:Hide() else panel:Show(); UpdatePanel() end
+        TogglePanel()
+    elseif command == "options" or command == "config" then
+        ToggleOptions()
     elseif command == "hide" then
         panel:Hide()
     elseif command == "status" then
@@ -335,23 +567,34 @@ SlashCmdList.SMZCOORDTELEMETRY = function(message)
         Sample()
         PrintStatus()
     else
-        print("SMZCoord: /smzcoord [show|hide|toggle|status|sample]")
+        print("SMZCoord: /smzcoord [show|hide|toggle|options|status|sample]")
     end
 end
 
 local events = CreateFrame("Frame")
+events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_LOGOUT")
 events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 events:RegisterEvent("PLAYER_MAP_CHANGED")
-events:SetScript("OnEvent", function(_, event)
+events:SetScript("OnEvent", function(_, event, addonName)
+    if event == "ADDON_LOADED" then
+        if addonName == ADDON_NAME then
+            InitializeSettings()
+        end
+        return
+    end
     if event == "PLAYER_LOGOUT" then
         StopSampling()
         return
     end
     if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
         StartSampling()
+        if event == "PLAYER_LOGIN" and settings and settings.showPanelOnLogin then
+            panel:Show()
+            UpdatePanel()
+        end
     elseif state.ticker then
         Sample()
         UpdatePanel()

@@ -1,7 +1,8 @@
 ## Interface: 120105
 ## Title: SMZ Coordinate Telemetry
-## Notes: Samples player telemetry and displays a multi-indicator status window.
+## Notes: Samples player telemetry and adds a minimap status button.
 ## Author: SMZ
-## Version: 0.3.0
+## Version: 0.4.0
 ## Category: Utility
+## SavedVariables: SMZCoordTelemetryDB
 SMZCoordTelemetry.lua
