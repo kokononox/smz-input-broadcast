@@ -34,7 +34,7 @@
 #define EVENT_HEARTBEAT 0x05u
 #define EVENT_STATE_SNAPSHOT 0x07u
 #define EVENT_COORD_SYNC 0x0Au
-#define COORD_SYNC_PAYLOAD_SIZE 13u /* event byte + x/y/z signed int32 LE */
+#define COORD_SYNC_PAYLOAD_SIZE 15u /* event byte + uint16 mapID + x/y/z signed int32 LE */
 #define TEST_EVENT_KIND 0x7Eu
 #define TEST_PAYLOAD_SIZE 8u
 #define TEST_PATTERN0 0xA5u

@@ -7,11 +7,11 @@
 ## قرارداد مختصات
 
 - فایل ورودی Master: `C:\temp\smz_coords.txt`
-- هر خط: سه عدد صحیح signed با فاصله، به‌ترتیب `x y z`؛ هر عدد در مقیاس صدم واحد است (مثال: `1234 -567 890` یعنی `12.34, -5.67, 8.90`).
-- رویداد داخلی: بایت نوع `0x0A` و سپس سه `int32` little-endian؛ طول payload برابر ۱۳ بایت است و در سقف ۱۶‌بایتی پروتکل جا می‌شود.
+- هر خط: `mapID x y z`؛ `mapID` عدد صحیح ۰ تا ۶۵۵۳۵ و x/y/z عدد صحیح signed در مقیاس صدم واحد هستند (مثال: `1234 1234 -567 0`).
+- رویداد داخلی: بایت نوع `0x0A`، سپس `uint16 mapID` و سه `int32` little-endian؛ طول payload برابر ۱۵ بایت است و در سقف ۱۶‌بایتی پروتکل جا می‌شود.
 - فریم USB CDC سمت Client از نوع `0x03` است و همان payload مختصات را دارد؛ CRC-16/CCITT و شمارهٔ توالی فریم حفظ می‌شوند.
 - ورودی فقط هنگام فعال بودن Broadcast پذیرفته می‌شود؛ توقف Broadcast ارسال HID را متوقف می‌کند.
-- خروجی برنامهٔ Client: `C:\temp\smz_rx_coords.txt`، همان سه عدد صحیح صدم‌مقیاس؛ برنامه همچنین آن‌ها را در کنسول نشان می‌دهد.
+- خروجی برنامهٔ Client: `C:\temp\smz_rx_coords.txt` با قالب `mapID x y z`؛ برنامه همچنین مقادیر را در کنسول نشان می‌دهد.
 
 ## نصب و آزمون
 
@@ -21,7 +21,9 @@
 4. برای smoke test مقدار `1234 -567 890` را در `C:\temp\smz_coords.txt` بنویس؛ باید روی Client در کنسول و فایل خروجی دیده شود.
 5. پورت COM جدیدی که Pico Client معرفی می‌کند را به برنامهٔ Coordinate Sync Client بده: `CoordinateSyncClient.exe COM7` (پورت را با Device Manager تعیین کن).
 
-برای آزمون دستی روی Windows Master: `Set-Content -NoNewline C:\temp\smz_coords.txt "1234 -567 890"`؛ برنامه مختصات x100 را هر 100 ms دوباره می‌فرستد.
+برای آزمون دستی روی Windows Master: `Set-Content -NoNewline C:\temp\smz_coords.txt "1234 1234 -567 0"`؛ برنامه مختصات را هر 100 ms دوباره می‌فرستد.
+
+در Retail، منبع API مستند `UnitPosition("player")` است؛ چهارمین خروجی mapID است و Z طبق مستندات فعلی placeholder با مقدار 0 است. این API restricted است و برای محتوای instanced قابل اتکا نیست؛ دریافت‌کننده باید دست‌کم mapID را برای تشخیص فضای مختصات نگه دارد.
 
 ## وضعیت و محدودیت
 

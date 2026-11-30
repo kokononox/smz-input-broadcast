@@ -57,7 +57,7 @@ internal sealed class MainForm : Form
     private readonly object _coordinateLock = new();
     private FileSystemWatcher? _coordinateWatcher;
     private System.Windows.Forms.Timer? _coordinateRefreshTimer;
-    private int? _lastCoordinateX, _lastCoordinateY, _lastCoordinateZ;
+    private int? _lastCoordinateMapId, _lastCoordinateX, _lastCoordinateY, _lastCoordinateZ;
 
     public MainForm()
     {
@@ -400,23 +400,27 @@ internal sealed class MainForm : Form
                 string? line = File.ReadLines(CoordinateSourcePath).FirstOrDefault();
                 if (string.IsNullOrWhiteSpace(line)) return;
                 string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length != 3 ||
-                    !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x) ||
-                    !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y) ||
-                    !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int z))
+                if (parts.Length != 4 ||
+                    !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mapId) ||
+                    mapId < 0 || mapId > ushort.MaxValue ||
+                    !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x) ||
+                    !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y) ||
+                    !int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int z))
                 {
-                    SetStatus("Coordinate input must be three signed integers in 0.01-unit scale: x y z.");
+                    SetStatus("Coordinate input must be: mapID x y z (mapID 0..65535; coordinates signed integers in 0.01-unit scale).");
                     return;
                 }
 
                 lock (_coordinateLock)
                 {
-                    if (!force && _lastCoordinateX == x && _lastCoordinateY == y && _lastCoordinateZ == z) return;
+                    if (!force && _lastCoordinateMapId == mapId && _lastCoordinateX == x &&
+                        _lastCoordinateY == y && _lastCoordinateZ == z) return;
+                    _lastCoordinateMapId = mapId;
                     _lastCoordinateX = x;
                     _lastCoordinateY = y;
                     _lastCoordinateZ = z;
                 }
-                _transport.EnqueueCoordinate(x, y, z);
+                _transport.EnqueueCoordinate((ushort)mapId, x, y, z);
                 return;
             }
             catch (IOException) when (attempt < 2)
@@ -614,13 +618,14 @@ internal sealed class MirrorTransport : IDisposable
         EnqueueCore(payload, generation);
     }
 
-    public void EnqueueCoordinate(int xHundredths, int yHundredths, int zHundredths)
+    public void EnqueueCoordinate(ushort mapId, int xHundredths, int yHundredths, int zHundredths)
     {
-        byte[] payload = new byte[13];
+        byte[] payload = new byte[15];
         payload[0] = 0x0A;
-        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(1, 4), xHundredths);
-        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(5, 4), yHundredths);
-        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(9, 4), zHundredths);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(1, 2), mapId);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(3, 4), xHundredths);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(7, 4), yHundredths);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(11, 4), zHundredths);
         Enqueue(payload);
     }
 

@@ -12,7 +12,7 @@ internal static class Program
     private const byte CoordinateEventType = 0x0A;
     private const int HeaderSize = 11;
     private const int MaxPayloadSize = 16;
-    private const int CoordinatePayloadSize = 13;
+    private const int CoordinatePayloadSize = 15;
     private const string DefaultOutputPath = @"C:\temp\smz_rx_coords.txt";
 
     private static int Main(string[] args)
@@ -44,9 +44,9 @@ internal static class Program
                     for (int i = 0; i < read; i++)
                     {
                         if (parser.Feed(input[i], out var frame) &&
-                            TryDecodeCoordinates(frame, out int x, out int y, out int z))
+                            TryDecodeCoordinates(frame, out int mapId, out int x, out int y, out int z))
                         {
-                            string line = $"{x} {y} {z}";
+                            string line = $"{mapId} {x} {y} {z}";
                             File.WriteAllText(outputPath, line + Environment.NewLine);
                             Console.WriteLine(line);
                         }
@@ -62,15 +62,16 @@ internal static class Program
         }
     }
 
-    private static bool TryDecodeCoordinates(byte[] frame, out int x, out int y, out int z)
+    private static bool TryDecodeCoordinates(byte[] frame, out int mapId, out int x, out int y, out int z)
     {
-        x = y = z = 0;
+        mapId = x = y = z = 0;
         if (frame[2] != Version || frame[3] != CoordinateFrameType ||
             frame[6] != CoordinatePayloadSize || frame[11] != CoordinateEventType)
             return false;
-        x = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(12, 4));
-        y = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(16, 4));
-        z = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(20, 4));
+        mapId = BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(12, 2));
+        x = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(14, 4));
+        y = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(18, 4));
+        z = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(22, 4));
         return true;
     }
 

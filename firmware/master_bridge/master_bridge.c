@@ -27,7 +27,7 @@
 #define EVENT_HEARTBEAT 0x05u
 #define EVENT_STATE_SNAPSHOT 0x07u
 #define EVENT_COORD_SYNC 0x0Au
-#define COORD_SYNC_PAYLOAD_SIZE 13u /* type + three signed int32 values, little-endian */
+#define COORD_SYNC_PAYLOAD_SIZE 15u /* type + uint16 mapID + three signed int32 values, little-endian */
 
 typedef struct {
     uint8_t bytes[MAX_FRAME_SIZE];
