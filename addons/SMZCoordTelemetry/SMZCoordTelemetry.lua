@@ -1,4 +1,4 @@
--- SMZ Coordinate Telemetry
+-- SMZ addon
 -- Retail 12.1.5 diagnostic collector. This addon samples local API data only.
 -- Retail addons cannot write to USB/serial or open sockets; MirrorMaster transport
 -- must be implemented outside this file.
@@ -95,7 +95,7 @@ local function Sample()
         local listener = state.listeners[i]
         local ok, err = pcall(listener, snapshot)
         if not ok and DEFAULT_CHAT_FRAME then
-            DEFAULT_CHAT_FRAME:AddMessage("SMZ telemetry listener error: " .. tostring(err))
+            DEFAULT_CHAT_FRAME:AddMessage("SMZ listener error: " .. tostring(err))
         end
     end
 
@@ -174,7 +174,7 @@ local function CreatePanel()
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -11)
-    title:SetText("SMZ TELEMETRY  |  LIVE STATUS")
+    title:SetText("SMZ  |  LIVE STATUS")
 
     local subtitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -5)
@@ -341,7 +341,7 @@ local function CreateOptionsFrame()
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -14)
-    title:SetText("SMZ TELEMETRY SETTINGS")
+    title:SetText("SMZ SETTINGS")
 
     local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
     closeButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -2)
@@ -462,7 +462,7 @@ local function CreateMinimapButton()
     end)
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("SMZ Coordinate Telemetry", 0.3, 0.75, 1)
+        GameTooltip:AddLine("SMZ", 0.3, 0.75, 1)
         GameTooltip:AddLine("Left-click: show or hide status", 1, 1, 1)
         GameTooltip:AddLine("Right-click: settings", 1, 1, 1)
         GameTooltip:AddLine("Drag: move around minimap", 0.8, 0.8, 0.8)
@@ -535,7 +535,7 @@ local function PrintStatus()
     local facingText = snapshot.facingValid
         and string.format("facing=%.2fdeg", snapshot.facingDegrees)
         or "facing=unavailable"
-    print(string.format("SMZ telemetry #%d | %s | %s | %s | transport=local-only",
+    print(string.format("SMZ sample #%d | %s | %s | %s | transport=local-only",
         snapshot.sequence, context, positionText, facingText))
 end
 
@@ -571,7 +571,7 @@ SlashCmdList.SMZCOORDTELEMETRY = function(message)
         Sample()
         PrintStatus()
     else
-        print("SMZCoord: /smzcoord [show|hide|toggle|options|status|sample]")
+        print("SMZ: /smzcoord [show|hide|toggle|options|status|sample]")
     end
 end
 
