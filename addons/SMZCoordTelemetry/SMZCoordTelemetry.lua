@@ -104,9 +104,47 @@ local function FormatNumber(value, decimals)
     return string.format("%.*f", decimals or 2, value)
 end
 
+local function CreateStatusCell(parent, label, x, y)
+    local cell = CreateFrame("Frame", nil, parent)
+    cell:SetSize(188, 48)
+    cell:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+
+    local background = cell:CreateTexture(nil, "BACKGROUND")
+    background:SetAllPoints()
+    background:SetColorTexture(0.075, 0.09, 0.12, 0.96)
+
+    local light = cell:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    light:SetPoint("TOPLEFT", cell, "TOPLEFT", 8, -6)
+    light:SetText("●")
+    light:SetTextColor(0.55, 0.58, 0.62)
+
+    local heading = cell:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    heading:SetPoint("LEFT", light, "RIGHT", 5, 0)
+    heading:SetText(label)
+    heading:SetTextColor(0.78, 0.82, 0.88)
+
+    local value = cell:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    value:SetPoint("TOPLEFT", cell, "TOPLEFT", 10, -27)
+    value:SetWidth(168)
+    value:SetJustifyH("LEFT")
+    value:SetWordWrap(false)
+    value:SetText("Waiting")
+    value:SetTextColor(0.7, 0.72, 0.75)
+
+    cell.Light = light
+    cell.Value = value
+    return cell
+end
+
+local function SetStatusCell(cell, value, r, g, b)
+    cell.Value:SetText(value)
+    cell.Value:SetTextColor(r, g, b)
+    cell.Light:SetTextColor(r, g, b)
+end
+
 local function CreatePanel()
     local frame = CreateFrame("Frame", "SMZCoordTelemetryFrame", UIParent)
-    frame:SetSize(430, 132)
+    frame:SetSize(610, 238)
     frame:SetPoint("TOP", UIParent, "TOP", 0, -180)
     frame:SetFrameStrata("HIGH")
     frame:EnableMouse(true)
@@ -117,7 +155,7 @@ local function CreatePanel()
 
     local background = frame:CreateTexture(nil, "BACKGROUND")
     background:SetAllPoints()
-    background:SetColorTexture(0.025, 0.035, 0.055, 0.94)
+    background:SetColorTexture(0.025, 0.035, 0.055, 0.96)
 
     local accent = frame:CreateTexture(nil, "ARTWORK")
     accent:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
@@ -126,38 +164,37 @@ local function CreatePanel()
     accent:SetColorTexture(0.12, 0.55, 0.82, 1)
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -12)
-    title:SetText("SMZ Coordinate Telemetry — LOCAL SAMPLE")
+    title:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -11)
+    title:SetText("SMZ TELEMETRY  |  LIVE STATUS")
 
-    local context = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    context:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -9)
-    context:SetWidth(406)
-    context:SetJustifyH("LEFT")
+    local subtitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -5)
+    subtitle:SetText("Green = available  |  Amber = waiting/context  |  Red = unavailable  |  Gray = not connected")
+    subtitle:SetTextColor(0.72, 0.76, 0.82)
 
-    local position = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    position:SetPoint("TOPLEFT", context, "BOTTOMLEFT", 0, -5)
-    position:SetWidth(406)
-    position:SetJustifyH("LEFT")
+    frame.WorldCell = CreateStatusCell(frame, "WORLD", 12, -54)
+    frame.InstanceCell = CreateStatusCell(frame, "INSTANCE", 210, -54)
+    frame.PositionCell = CreateStatusCell(frame, "POSITION", 408, -54)
+    frame.FacingCell = CreateStatusCell(frame, "FACING", 12, -110)
+    frame.FreshnessCell = CreateStatusCell(frame, "SAMPLE", 210, -110)
+    frame.BridgeCell = CreateStatusCell(frame, "MIRRORMASTER / PICO", 408, -110)
 
-    local facing = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    facing:SetPoint("TOPLEFT", position, "BOTTOMLEFT", 0, -5)
-    facing:SetWidth(406)
-    facing:SetJustifyH("LEFT")
+    local coordinates = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    coordinates:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -171)
+    coordinates:SetWidth(582)
+    coordinates:SetJustifyH("LEFT")
+    coordinates:SetText("Coordinates: waiting for a sample")
+    frame.CoordinateText = coordinates
 
-    local transport = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    transport:SetPoint("TOPLEFT", facing, "BOTTOMLEFT", 0, -5)
-    transport:SetWidth(406)
-    transport:SetJustifyH("LEFT")
-    transport:SetTextColor(1, 0.75, 0.25)
+    local note = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    note:SetPoint("TOPLEFT", coordinates, "BOTTOMLEFT", 0, -5)
+    note:SetText("Collector only: local game data; no live bridge is connected.")
+    note:SetTextColor(1, 0.75, 0.25)
+    frame.NoteText = note
 
-    frame.ContextText = context
-    frame.PositionText = position
-    frame.FacingText = facing
-    frame.TransportText = transport
     frame:Hide()
     return frame
 end
-
 local panel = CreatePanel()
 
 local function UpdatePanel()
@@ -167,59 +204,68 @@ local function UpdatePanel()
 
     local snapshot = state.snapshot
     if not snapshot then
-        panel.ContextText:SetText("Context: waiting for PLAYER_LOGIN")
-        panel.ContextText:SetTextColor(1, 0.8, 0.2)
-        panel.PositionText:SetText("Position: no sample yet")
-        panel.FacingText:SetText("Facing: no sample yet")
-        panel.TransportText:SetText("Transport: not connected — addon local sample only")
+        SetStatusCell(panel.WorldCell, "WAITING FOR LOGIN", 1, 0.78, 0.2)
+        SetStatusCell(panel.InstanceCell, "UNKNOWN", 1, 0.68, 0.2)
+        SetStatusCell(panel.PositionCell, "NO SAMPLE", 1, 0.68, 0.2)
+        SetStatusCell(panel.FacingCell, "NO SAMPLE", 1, 0.68, 0.2)
+        SetStatusCell(panel.FreshnessCell, "NO SAMPLE", 1, 0.68, 0.2)
+        SetStatusCell(panel.BridgeCell, "NOT CONNECTED", 0.62, 0.66, 0.7)
+        panel.CoordinateText:SetText("Coordinates: no sample yet")
         return
     end
 
-    if not snapshot.inWorld then
-        panel.ContextText:SetText("Context: NOT IN WORLD / waiting for login")
-        panel.ContextText:SetTextColor(1, 0.8, 0.2)
-    elseif not snapshot.instanceKnown then
-        panel.ContextText:SetText("Context: UNKNOWN (instance API unavailable)")
-        panel.ContextText:SetTextColor(1, 0.55, 0.2)
-    elseif snapshot.inInstance then
-        panel.ContextText:SetText("Context: IN INSTANCE (" .. tostring(snapshot.instanceType) .. ")")
-        panel.ContextText:SetTextColor(1, 0.7, 0.15)
+    if snapshot.inWorld then
+        SetStatusCell(panel.WorldCell, "IN WORLD", 0.35, 0.9, 0.45)
     else
-        panel.ContextText:SetText("Context: OUTSIDE INSTANCE")
-        panel.ContextText:SetTextColor(0.35, 0.9, 0.45)
+        SetStatusCell(panel.WorldCell, "NOT IN WORLD", 1, 0.72, 0.2)
+    end
+
+    if not snapshot.instanceKnown then
+        SetStatusCell(panel.InstanceCell, "UNKNOWN", 1, 0.68, 0.2)
+    elseif snapshot.inInstance then
+        SetStatusCell(panel.InstanceCell, "IN: " .. tostring(snapshot.instanceType), 1, 0.72, 0.2)
+    else
+        SetStatusCell(panel.InstanceCell, "OUTSIDE INSTANCE", 0.35, 0.9, 0.45)
     end
 
     if snapshot.position2DValid then
-        panel.PositionText:SetText(string.format(
-            "Position: LIVE  map=%s  x=%s  y=%s  z=%s (Retail placeholder)",
+        SetStatusCell(panel.PositionCell, "2D POSITION OK", 0.35, 0.9, 0.45)
+        panel.CoordinateText:SetText(string.format(
+            "Coordinates: map %s  |  X %s  |  Y %s  |  Z %s (Retail placeholder, not 3D)",
             tostring(snapshot.mapID), FormatNumber(snapshot.x, 2),
             FormatNumber(snapshot.y, 2), FormatNumber(snapshot.z, 2)))
-        panel.PositionText:SetTextColor(0.35, 0.9, 0.45)
     elseif not snapshot.inWorld then
-        panel.PositionText:SetText("Position: waiting for player to enter the world")
-        panel.PositionText:SetTextColor(1, 0.8, 0.2)
+        SetStatusCell(panel.PositionCell, "WAITING FOR WORLD", 1, 0.72, 0.2)
+        panel.CoordinateText:SetText("Coordinates: unavailable until the character enters the world")
     elseif snapshot.inInstance then
-        panel.PositionText:SetText("Position: UNAVAILABLE from Retail UnitPosition in this instance")
-        panel.PositionText:SetTextColor(1, 0.55, 0.2)
+        SetStatusCell(panel.PositionCell, "UNAVAILABLE HERE", 1, 0.35, 0.35)
+        panel.CoordinateText:SetText("Coordinates: Retail UnitPosition did not provide a valid position")
     else
-        panel.PositionText:SetText("Position: UNAVAILABLE (not in world or API returned nil)")
-        panel.PositionText:SetTextColor(1, 0.35, 0.35)
+        SetStatusCell(panel.PositionCell, "NO POSITION DATA", 1, 0.35, 0.35)
+        panel.CoordinateText:SetText("Coordinates: API returned no valid position")
     end
 
     if snapshot.facingValid then
-        panel.FacingText:SetText("Character facing: LIVE  " .. FormatNumber(snapshot.facingDegrees, 2) .. "°")
-        panel.FacingText:SetTextColor(0.35, 0.9, 0.45)
+        SetStatusCell(panel.FacingCell, "LIVE  " .. FormatNumber(snapshot.facingDegrees, 1) .. " deg", 0.35, 0.9, 0.45)
     else
-        panel.FacingText:SetText("Character facing: UNAVAILABLE")
-        panel.FacingText:SetTextColor(1, 0.55, 0.2)
+        SetStatusCell(panel.FacingCell, "UNAVAILABLE", 1, 0.68, 0.2)
     end
 
     local ageMs = math.max(0, (GetTime() - snapshot.sampleTime) * 1000)
-    panel.TransportText:SetText(string.format(
-        "Sample: %d  age: %.0f ms  rate: 20 Hz  |  Pico/MirrorMaster: NOT CONNECTED",
-        snapshot.sequence, ageMs))
-end
+    if ageMs <= 250 then
+        SetStatusCell(panel.FreshnessCell,
+            string.format("LIVE  #%d  %.0f ms", snapshot.sequence, ageMs), 0.35, 0.9, 0.45)
+    elseif ageMs <= 1000 then
+        SetStatusCell(panel.FreshnessCell,
+            string.format("DELAYED  %.0f ms", ageMs), 1, 0.72, 0.2)
+    else
+        SetStatusCell(panel.FreshnessCell,
+            string.format("STALE  %.0f ms", ageMs), 1, 0.35, 0.35)
+    end
 
+    -- This is deliberately gray until a real MirrorMaster/Pico transport exists.
+    SetStatusCell(panel.BridgeCell, "NOT CONNECTED", 0.62, 0.66, 0.7)
+end
 local function StartSampling()
     if state.ticker then
         return
@@ -279,6 +325,8 @@ SlashCmdList.SMZCOORDTELEMETRY = function(message)
     if command == "show" then
         panel:Show()
         UpdatePanel()
+    elseif command == "toggle" then
+        if panel:IsShown() then panel:Hide() else panel:Show(); UpdatePanel() end
     elseif command == "hide" then
         panel:Hide()
     elseif command == "status" then
@@ -287,7 +335,7 @@ SlashCmdList.SMZCOORDTELEMETRY = function(message)
         Sample()
         PrintStatus()
     else
-        print("SMZCoord: /smzcoord [show|hide|status|sample]")
+        print("SMZCoord: /smzcoord [show|hide|toggle|status|sample]")
     end
 end
 
