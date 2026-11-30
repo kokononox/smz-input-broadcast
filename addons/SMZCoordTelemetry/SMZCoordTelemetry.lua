@@ -38,14 +38,15 @@ local function Sample()
     state.sequence = state.sequence + 1
 
     local instanceCallOk, inInstance, instanceType = SafeCall(IsInInstance)
-    local instanceKnown = instanceCallOk and type(inInstance) == "boolean"
+    local instanceKnown = instanceCallOk
+        and (type(instanceType) == "string" or type(inInstance) == "boolean")
     if not instanceKnown then
         inInstance = nil
         instanceType = "unknown"
-    elseif inInstance then
-        instanceType = instanceType or "unknown"
     else
-        instanceType = "none"
+        -- Retail may return nil, "none" outside an instance; normalize that to false.
+        inInstance = inInstance == true
+        instanceType = instanceType or (inInstance and "unknown" or "none")
     end
 
     local positionCallOk, x, y, z, mapID = SafeCall(UnitPosition, "player")
