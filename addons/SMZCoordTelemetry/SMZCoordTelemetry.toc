@@ -1,0 +1,7 @@
+## Interface: 120105
+## Title: SMZ Coordinate Telemetry
+## Notes: Samples player position, facing, and instance status for diagnostics.
+## Author: SMZ
+## Version: 0.2.0
+## Category: Utility
+SMZCoordTelemetry.lua
