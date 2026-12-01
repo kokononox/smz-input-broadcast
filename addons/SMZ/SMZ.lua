@@ -25,6 +25,7 @@ local settings = nil
 local minimapButton = nil
 local optionsFrame = nil
 local UpdatePanel
+local SetMacroOutputEnabled
 local panel
 
 local function SafeCall(fn, ...)
@@ -164,7 +165,7 @@ local function UpdateMacroOutput()
     local macroIndex = GetMacroIndexByName("SMZLIVE")
     if not macroIndex then
         if not state.macroMessageShown then
-            print("SMZ: create a dedicated macro named SMZLIVE, then run /smzcoord macro on.")
+            print("SMZ: create a dedicated macro named SMZLIVE, then click Enable in the status window.")
             state.macroMessageShown = true
         end
         return
@@ -198,6 +199,25 @@ local function UpdateMacroOutput()
         print("SMZ: could not update SMZLIVE macro: " .. tostring(err))
         state.macroMessageShown = true
     end
+end
+
+SetMacroOutputEnabled = function(enabled)
+    enabled = enabled == true
+    if state.macroOutputEnabled == enabled then
+        if UpdatePanel then UpdatePanel() end
+        return
+    end
+
+    state.macroOutputEnabled = enabled
+    state.macroLastBody = nil
+    state.macroMessageShown = false
+    if enabled then
+        print("SMZ: macro-file test output enabled; updates are out-of-combat only.")
+        UpdateMacroOutput()
+    else
+        print("SMZ: macro-file test output disabled; the last value will age out in MirrorMaster.")
+    end
+    if UpdatePanel then UpdatePanel() end
 end
 
 local function FormatNumber(value, decimals)
@@ -251,7 +271,7 @@ end
 
 local function CreatePanel()
     local frame = CreateFrame("Frame", "SMZFrame", UIParent)
-    frame:SetSize(610, 270)
+    frame:SetSize(610, 310)
     frame:SetPoint("TOP", UIParent, "TOP", 0, -180)
     frame:SetFrameStrata("HIGH")
     frame:EnableMouse(true)
@@ -295,7 +315,7 @@ local function CreatePanel()
 
     local note = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     note:SetPoint("TOPLEFT", coordinates, "BOTTOMLEFT", 0, -5)
-    note:SetText("Macro test: create SMZLIVE; /smzcoord macro on (out of combat).")
+    note:SetText("Macro test: create SMZLIVE, then use Enable / Disable below (out of combat).")
     note:SetTextColor(1, 0.75, 0.25)
     frame.NoteText = note
 
@@ -307,6 +327,32 @@ local function CreatePanel()
     exportText:SetText("SMZDATA waiting")
     exportText:SetTextColor(0.95, 0.97, 1)
     frame.ExportText = exportText
+
+    local macroEnableButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    macroEnableButton:SetSize(96, 24)
+    macroEnableButton:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -258)
+    macroEnableButton:SetText("Enable")
+    macroEnableButton:SetScript("OnClick", function()
+        SetMacroOutputEnabled(true)
+    end)
+    frame.MacroEnableButton = macroEnableButton
+
+    local macroDisableButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    macroDisableButton:SetSize(96, 24)
+    macroDisableButton:SetPoint("LEFT", macroEnableButton, "RIGHT", 6, 0)
+    macroDisableButton:SetText("Disable")
+    macroDisableButton:SetScript("OnClick", function()
+        SetMacroOutputEnabled(false)
+    end)
+    frame.MacroDisableButton = macroDisableButton
+
+    local macroOutputStatus = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    macroOutputStatus:SetPoint("LEFT", macroDisableButton, "RIGHT", 10, 0)
+    macroOutputStatus:SetWidth(350)
+    macroOutputStatus:SetJustifyH("LEFT")
+    macroOutputStatus:SetText("Macro-file test output: OFF")
+    macroOutputStatus:SetTextColor(0.72, 0.76, 0.82)
+    frame.MacroOutputStatus = macroOutputStatus
 
     local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
     closeButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -2)
@@ -321,6 +367,17 @@ panel = CreatePanel()
 UpdatePanel = function()
     if not panel:IsShown() then
         return
+    end
+
+    local macroEnabled = state.macroOutputEnabled == true
+    panel.MacroEnableButton:SetEnabled(not macroEnabled)
+    panel.MacroDisableButton:SetEnabled(macroEnabled)
+    if macroEnabled then
+        panel.MacroOutputStatus:SetText("Macro-file test output: ON (out-of-combat updates only)")
+        panel.MacroOutputStatus:SetTextColor(1, 0.75, 0.25)
+    else
+        panel.MacroOutputStatus:SetText("Macro-file test output: OFF")
+        panel.MacroOutputStatus:SetTextColor(0.72, 0.76, 0.82)
     end
 
     local snapshot = state.snapshot
@@ -687,16 +744,11 @@ SlashCmdList.SMZCOORD = function(message)
     elseif command == "macro" then
         local action = (message or ""):lower():match("^%s*%S+%s*(%S*)") or ""
         if action == "on" then
-            state.macroOutputEnabled = true
-            state.macroLastBody = nil
-            state.macroMessageShown = false
-            print("SMZ: macro-file output enabled; updates are out-of-combat only.")
-            UpdateMacroOutput()
+            SetMacroOutputEnabled(true)
         elseif action == "off" then
-            state.macroOutputEnabled = false
-            print("SMZ: macro-file output disabled; the last macro value may remain until it becomes stale.")
+            SetMacroOutputEnabled(false)
         else
-            print("SMZ: macro output is " .. (state.macroOutputEnabled and "ON" or "OFF") .. ". Use /smzcoord macro on|off.")
+            print("SMZ: macro output is " .. (state.macroOutputEnabled and "ON" or "OFF") .. ". Use the Enable/Disable buttons in the status window or /smzcoord macro on|off.")
         end
     else
         print("SMZ: /smzcoord [show|hide|toggle|options|status|sample|macro on|off]")
