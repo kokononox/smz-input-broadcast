@@ -1,7 +1,7 @@
 -- SMZ addon
 -- Retail 12.1.5 diagnostic collector. This addon samples local API data only.
--- Retail addons cannot write to USB/serial or open sockets; MirrorMaster transport
--- must be implemented outside this file.
+-- This addon never writes files, opens sockets, or talks to serial devices.
+-- MirrorMaster can read the visible SMZDATA status row from the local screen.
 
 local ADDON_NAME = ...
 local SAMPLE_INTERVAL = 0.05       -- 20 Hz local status sampling
@@ -20,6 +20,7 @@ local settings = nil
 local minimapButton = nil
 local optionsFrame = nil
 local UpdatePanel
+local panel
 
 local function SafeCall(fn, ...)
     if type(fn) ~= "function" then
@@ -37,6 +38,19 @@ local function NormalizeFacing(radians)
         normalized = normalized + TWO_PI
     end
     return normalized
+end
+
+local function ScaledInteger(value)
+    if type(value) ~= "number" then
+        return 0
+    elseif value >= 0 then
+        return math.floor(value * 100 + 0.5)
+    end
+    return -math.floor(-value * 100 + 0.5)
+end
+
+local function Flag(value)
+    return value and 1 or 0
 end
 
 local function Sample()
@@ -90,6 +104,26 @@ local function Sample()
         transport = "local-only",
     }
     state.snapshot = snapshot
+    if panel and panel.ExportText then
+        local mapID = snapshot.position2DValid and snapshot.mapID or 0
+        local x = snapshot.position2DValid and ScaledInteger(snapshot.x) or 0
+        local y = snapshot.position2DValid and ScaledInteger(snapshot.y) or 0
+        local z = snapshot.position2DValid and ScaledInteger(snapshot.z) or 0
+        local facing = snapshot.facingValid and math.floor(snapshot.facingDegrees * 100 + 0.5) % 36000 or 0
+        local worldFlag = Flag(snapshot.inWorld)
+        local instanceKnownFlag = Flag(snapshot.instanceKnown)
+        local instanceFlag = Flag(snapshot.inInstance)
+        local positionFlag = Flag(snapshot.position2DValid)
+        local facingFlag = Flag(snapshot.facingValid)
+        local sequence = state.sequence % 1000000
+        local checksum = (sequence + worldFlag * 3 + instanceKnownFlag * 5 + instanceFlag * 7
+            + positionFlag * 11 + facingFlag * 13 + mapID * 17 + x * 19 + y * 23 + z * 29
+            + facing * 31) % 997
+        panel.ExportText:SetText(string.format(
+            "SMZDATA 1 %d %d %d %d %d %d %d %d %d %d %d %d",
+            sequence, worldFlag, instanceKnownFlag, instanceFlag, positionFlag, facingFlag,
+            mapID, x, y, z, facing, checksum))
+    end
 
     for i = 1, #state.listeners do
         local listener = state.listeners[i]
@@ -153,7 +187,7 @@ end
 
 local function CreatePanel()
     local frame = CreateFrame("Frame", "SMZFrame", UIParent)
-    frame:SetSize(610, 238)
+    frame:SetSize(610, 270)
     frame:SetPoint("TOP", UIParent, "TOP", 0, -180)
     frame:SetFrameStrata("HIGH")
     frame:EnableMouse(true)
@@ -201,6 +235,15 @@ local function CreatePanel()
     note:SetTextColor(1, 0.75, 0.25)
     frame.NoteText = note
 
+    local exportText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    exportText:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -220)
+    exportText:SetWidth(582)
+    exportText:SetJustifyH("LEFT")
+    exportText:SetWordWrap(false)
+    exportText:SetText("SMZDATA waiting")
+    exportText:SetTextColor(0.95, 0.97, 1)
+    frame.ExportText = exportText
+
     local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
     closeButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -2)
     closeButton:SetScript("OnClick", function() frame:Hide() end)
@@ -209,7 +252,7 @@ local function CreatePanel()
     frame:Hide()
     return frame
 end
-local panel = CreatePanel()
+panel = CreatePanel()
 
 UpdatePanel = function()
     if not panel:IsShown() then

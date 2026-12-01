@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
+using System.Drawing;
 using System.IO;
 using System.IO.Ports;
 using System.Runtime.InteropServices;
@@ -36,12 +37,20 @@ internal sealed class MainForm : Form
     private readonly Button _connect = new() { Text = "Connect", AutoSize = true };
     private readonly Button _start = new() { Text = "Start broadcast", AutoSize = true, Enabled = false };
     private readonly Button _stop = new() { Text = "STOP / release", AutoSize = true, Enabled = false };
+    private readonly Button _selectSmzLine = new() { Text = "Select SMZDATA line", AutoSize = true };
+    private readonly Button _clearSmzLine = new() { Text = "Clear screen source", AutoSize = true };
+    private readonly Label _smzSourceStatus = new()
+    {
+        AutoSize = true,
+        MaximumSize = new Size(760, 0),
+        Text = "SMZ screen source: not selected"
+    };
     private readonly Label _status = new() { AutoSize = true, Text = "Disconnected" };
     private readonly Label _warning = new()
     {
         AutoSize = true,
-        MaximumSize = new Size(600, 0),
-        Text = "Broadcast is off. When started, keyboard/mouse and coordinates from C:\\temp\\smz_coords.txt are mirrored. Ctrl+Shift+F12 is the emergency stop."
+        MaximumSize = new Size(840, 0),
+        Text = "Broadcast is off. Select the visible SMZDATA line for screen mode; WoW must be windowed/borderless and unobstructed. Otherwise C:\\temp\\smz_coords.txt remains available. Ctrl+Shift+F12 is the emergency stop."
     };
 
     private SerialPort? _serial;
@@ -58,22 +67,31 @@ internal sealed class MainForm : Form
     private FileSystemWatcher? _coordinateWatcher;
     private System.Windows.Forms.Timer? _coordinateRefreshTimer;
     private int? _lastCoordinateMapId, _lastCoordinateX, _lastCoordinateY, _lastCoordinateZ;
+    private readonly object _smzDataLock = new();
+    private Rectangle? _smzCaptureRegion;
+    private ScreenOcrReader? _smzOcrReader;
+    private System.Windows.Forms.Timer? _smzOcrTimer;
+    private SmzScreenSample? _latestSmzSample;
+    private int? _lastForwardedSmzSequence;
+    private int _smzReadInProgress;
+    private static readonly TimeSpan SmzScreenSampleMaxAge = TimeSpan.FromMilliseconds(750);
 
     public MainForm()
     {
         Text = "SMZ Mirror Master";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(640, 230);
-        ClientSize = new Size(700, 245);
+        MinimumSize = new Size(760, 270);
+        ClientSize = new Size(940, 310);
 
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             Padding = new Padding(16),
             ColumnCount = 1,
-            RowCount = 4,
+            RowCount = 5,
             AutoSize = false
         };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -86,19 +104,27 @@ internal sealed class MainForm : Form
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
         actions.Controls.Add(_start);
         actions.Controls.Add(_stop);
+        var screenSource = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        screenSource.Controls.Add(_selectSmzLine);
+        screenSource.Controls.Add(_clearSmzLine);
+        screenSource.Controls.Add(_smzSourceStatus);
         root.Controls.Add(connection, 0, 0);
         root.Controls.Add(actions, 0, 1);
-        root.Controls.Add(_status, 0, 2);
-        root.Controls.Add(_warning, 0, 3);
+        root.Controls.Add(screenSource, 0, 2);
+        root.Controls.Add(_status, 0, 3);
+        root.Controls.Add(_warning, 0, 4);
         Controls.Add(root);
 
         _refresh.Click += (_, _) => RefreshPorts();
         _connect.Click += (_, _) => ToggleConnection();
         _start.Click += (_, _) => StartBroadcast();
         _stop.Click += (_, _) => StopBroadcast();
+        _selectSmzLine.Click += (_, _) => SelectSmzLine();
+        _clearSmzLine.Click += (_, _) => ClearSmzLine();
         Shown += (_, _) => RefreshPorts();
         FormClosing += (_, _) => Disconnect();
         _rawBuffer = Marshal.AllocHGlobal(256);
+        InitializeSmzScreenSource();
         InitializeCoordinateSource();
     }
 
@@ -160,6 +186,12 @@ internal sealed class MainForm : Form
     private void StartBroadcast()
     {
         if (_transport is null || _serial?.IsOpen != true || _capturing) return;
+        if (GetSmzCaptureRegion().HasValue && !TryGetFreshSmzSample(out _))
+        {
+            SetSmzSourceStatus("Screen source is not fresh/valid yet. Keep the SMZDATA row visible and wait for a live read.", Color.DarkOrange);
+            SetStatus("Broadcast was not started: waiting for a fresh, valid outdoor SMZ sample.");
+            return;
+        }
         var answer = MessageBox.Show(
             "This will mirror live keyboard and mouse input to the connected client until stopped. Start only for your authorized test setup.\n\nStart broadcasting?",
             "Confirm input broadcast", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
@@ -177,6 +209,7 @@ internal sealed class MainForm : Form
         _absolutePositionReady = false;
         _transport.Start();
         _capturing = true;
+        lock (_smzDataLock) _lastForwardedSmzSequence = null;
         SendCoordinateFile();
         bool hotkeyOk = RegisterHotKey(Handle, HotkeyId, ModControl | ModShift, VkF12);
         _start.Enabled = false;
@@ -359,6 +392,204 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void InitializeSmzScreenSource()
+    {
+        try
+        {
+            _smzOcrReader = new ScreenOcrReader();
+            _smzSourceStatus.Text = "SMZ screen source: not selected (Windows OCR ready)";
+        }
+        catch (Exception ex)
+        {
+            _smzSourceStatus.Text = "Windows OCR unavailable: " + ex.Message;
+            _smzSourceStatus.ForeColor = Color.Firebrick;
+        }
+
+        _smzOcrTimer = new System.Windows.Forms.Timer { Interval = 100 };
+        _smzOcrTimer.Tick += async (_, _) => await PollSmzScreenAsync();
+    }
+
+    private void SelectSmzLine()
+    {
+        if (_capturing)
+        {
+            SetStatus("Stop broadcasting before changing the coordinate source.");
+            return;
+        }
+
+        FormWindowState previousState = WindowState;
+        Hide();
+        Rectangle? selected = null;
+        try
+        {
+            using var selector = new ScreenRegionSelector();
+            if (selector.ShowDialog() == DialogResult.OK)
+                selected = selector.SelectedRegion;
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                WindowState = previousState == FormWindowState.Minimized ? FormWindowState.Normal : previousState;
+                Show();
+                Activate();
+            }
+        }
+
+        if (selected is not Rectangle region) return;
+        if (_smzOcrReader is null)
+        {
+            SetSmzSourceStatus("Windows OCR is unavailable. Check Windows language/OCR settings.", Color.Firebrick);
+            return;
+        }
+        lock (_smzDataLock)
+        {
+            _smzCaptureRegion = region;
+            _latestSmzSample = null;
+            _lastForwardedSmzSequence = null;
+        }
+        _smzOcrTimer?.Start();
+        SetSmzSourceStatus("Region selected; waiting for the first fresh SMZDATA sample…", Color.DarkOrange);
+    }
+
+    private void ClearSmzLine()
+    {
+        if (_capturing)
+        {
+            SetStatus("Stop broadcasting before changing the coordinate source.");
+            return;
+        }
+        _smzOcrTimer?.Stop();
+        lock (_smzDataLock)
+        {
+            _smzCaptureRegion = null;
+            _latestSmzSample = null;
+            _lastForwardedSmzSequence = null;
+        }
+        SetSmzSourceStatus("SMZ screen source cleared; file input is active if available.", SystemColors.ControlText);
+    }
+
+    private Rectangle? GetSmzCaptureRegion()
+    {
+        lock (_smzDataLock) return _smzCaptureRegion;
+    }
+
+    private bool TryGetFreshSmzSample(out SmzScreenSample? sample)
+    {
+        lock (_smzDataLock) sample = _latestSmzSample;
+        return sample is not null && sample.CanForward &&
+               sample.AgeMilliseconds <= SmzScreenSampleMaxAge.TotalMilliseconds;
+    }
+
+    private async Task PollSmzScreenAsync()
+    {
+        Rectangle? region = GetSmzCaptureRegion();
+        if (region is not Rectangle captureRegion || _smzOcrReader is null ||
+            Interlocked.CompareExchange(ref _smzReadInProgress, 1, 0) != 0)
+            return;
+
+        long capturedAt = Stopwatch.GetTimestamp();
+        try
+        {
+            string text = await _smzOcrReader.ReadAsync(captureRegion);
+            if (IsDisposed || !SmzScreenSample.TryParse(text, capturedAt, out SmzScreenSample? sample) || sample is null)
+            {
+                UpdateSmzSourceStatus();
+                return;
+            }
+
+            lock (_smzDataLock)
+            {
+                if (_latestSmzSample?.Sequence == sample.Sequence) return;
+                _latestSmzSample = sample;
+            }
+            UpdateSmzSourceStatus();
+            if (_capturing) SendCoordinateFile();
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) SetSmzSourceStatus("Screen read failed: " + ex.Message, Color.Firebrick);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _smzReadInProgress, 0);
+        }
+    }
+
+    private void UpdateSmzSourceStatus()
+    {
+        if (GetSmzCaptureRegion() is null)
+        {
+            SetSmzSourceStatus("SMZ screen source: not selected", SystemColors.ControlText);
+            return;
+        }
+        if (_smzOcrReader is null)
+        {
+            SetSmzSourceStatus("Windows OCR unavailable; screen source is disabled.", Color.Firebrick);
+            return;
+        }
+
+        SmzScreenSample? sample;
+        lock (_smzDataLock) sample = _latestSmzSample;
+        if (sample is null)
+        {
+            SetSmzSourceStatus("Selected; waiting for a readable SMZDATA row…", Color.DarkOrange);
+            return;
+        }
+
+        double age = sample.AgeMilliseconds;
+        if (age > SmzScreenSampleMaxAge.TotalMilliseconds)
+        {
+            SetSmzSourceStatus($"SMZ source STALE ({age:F0} ms); coordinate sending is paused.", Color.Firebrick);
+            return;
+        }
+        if (!sample.CanForward)
+        {
+            string reason = !sample.InWorld ? "not in world" :
+                !sample.InstanceKnown ? "instance state unknown" :
+                sample.InInstance ? "inside an instance" :
+                !sample.PositionValid ? "no valid 2D position" : "invalid map";
+            SetSmzSourceStatus($"SMZ #{sample.Sequence} read, not forwarding: {reason}.", Color.DarkOrange);
+            return;
+        }
+
+        string facing = sample.FacingValid
+            ? (sample.FacingHundredths / 100.0).ToString("F1", CultureInfo.InvariantCulture) + "°"
+            : "n/a";
+        SetSmzSourceStatus(
+            $"SMZ LIVE #{sample.Sequence} | map {sample.MapId} | X {sample.XHundredths / 100.0:F2} | Y {sample.YHundredths / 100.0:F2} | facing {facing} | {age:F0} ms",
+            Color.ForestGreen);
+    }
+
+    private void SetSmzSourceStatus(string text, Color color)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => SetSmzSourceStatus(text, color))); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+        _smzSourceStatus.Text = text;
+        _smzSourceStatus.ForeColor = color;
+    }
+
+    private void SendSmzScreenSample()
+    {
+        if (_transport is null || !TryGetFreshSmzSample(out SmzScreenSample? sample) || sample is null)
+        {
+            UpdateSmzSourceStatus();
+            return;
+        }
+
+        lock (_smzDataLock)
+        {
+            if (_lastForwardedSmzSequence == sample.Sequence) return;
+            _lastForwardedSmzSequence = sample.Sequence;
+        }
+        _transport.EnqueueCoordinate(sample.MapId, sample.XHundredths, sample.YHundredths, sample.ZHundredths);
+    }
+
     private void InitializeCoordinateSource()
     {
         string directory = Path.GetDirectoryName(CoordinateSourcePath)!;
@@ -378,7 +609,11 @@ internal sealed class MainForm : Form
 
             // Periodic refresh heals an occasional lost coordinate frame without changing HID state.
             _coordinateRefreshTimer = new System.Windows.Forms.Timer { Interval = 100 };
-            _coordinateRefreshTimer.Tick += (_, _) => SendCoordinateFile(force: true);
+            _coordinateRefreshTimer.Tick += (_, _) =>
+            {
+                UpdateSmzSourceStatus();
+                SendCoordinateFile(force: true);
+            };
             _coordinateRefreshTimer.Start();
         }
         catch (Exception ex)
@@ -392,6 +627,11 @@ internal sealed class MainForm : Form
     private void SendCoordinateFile(bool force = false)
     {
         if (!_capturing || _transport is null) return;
+        if (GetSmzCaptureRegion().HasValue)
+        {
+            SendSmzScreenSample();
+            return;
+        }
         for (int attempt = 0; attempt < 3; attempt++)
         {
             try
@@ -519,6 +759,8 @@ internal sealed class MainForm : Form
             Disconnect();
             _coordinateRefreshTimer?.Stop();
             _coordinateRefreshTimer?.Dispose();
+            _smzOcrTimer?.Stop();
+            _smzOcrTimer?.Dispose();
             _coordinateWatcher?.Dispose();
             if (_rawBuffer != IntPtr.Zero)
             {
