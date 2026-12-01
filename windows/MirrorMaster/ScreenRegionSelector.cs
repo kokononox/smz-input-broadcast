@@ -8,6 +8,8 @@ internal sealed class ScreenRegionSelector : Form
     private Point _start;
     private Rectangle _selection;
     private bool _dragging;
+    private string _hint = "Drag a tight box around the SMZDATA row. Esc cancels.";
+    private bool _invalidSelection;
 
     internal Rectangle? SelectedRegion { get; private set; }
 
@@ -28,7 +30,7 @@ internal sealed class ScreenRegionSelector : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        const string instruction = "Drag a tight box around the SMZDATA row — Esc cancels";
+        string instruction = _hint;
         using var font = new Font("Segoe UI", 15, FontStyle.Bold);
         SizeF measured = e.Graphics.MeasureString(instruction, font);
         var banner = new RectangleF(20, 20, measured.Width + 28, measured.Height + 16);
@@ -39,7 +41,7 @@ internal sealed class ScreenRegionSelector : Form
 
         if (_dragging || _selection.Width > 0)
         {
-            using var pen = new Pen(Color.Lime, 2);
+            using var pen = new Pen(_invalidSelection ? Color.OrangeRed : Color.Lime, 2);
             e.Graphics.DrawRectangle(pen, _selection);
         }
     }
@@ -50,7 +52,10 @@ internal sealed class ScreenRegionSelector : Form
         if (e.Button != MouseButtons.Left) return;
         _start = e.Location;
         _selection = new Rectangle(_start, System.Drawing.Size.Empty);
+        _invalidSelection = false;
+        _hint = "Drag a tight box around the SMZDATA row. Esc cancels.";
         _dragging = true;
+        Capture = true;
         Invalidate();
     }
 
@@ -67,19 +72,24 @@ internal sealed class ScreenRegionSelector : Form
         base.OnMouseUp(e);
         if (!_dragging || e.Button != MouseButtons.Left) return;
         _dragging = false;
+        Capture = false;
         _selection = MakeRectangle(_start, e.Location);
-        if (_selection.Width is < 120 or > 2400 || _selection.Height is < 10 or > 120)
+        if (_selection.Width is < 80 or > 2000 || _selection.Height is < 4 or > 100)
         {
-            _selection = Rectangle.Empty;
+            _invalidSelection = true;
+            _hint = "Box rejected. Drag 80–2000 px wide and 4–100 px high; try again.";
             Invalidate();
             return;
         }
 
-        SelectedRegion = new Rectangle(
-            Bounds.Left + _selection.Left,
-            Bounds.Top + _selection.Top,
-            _selection.Width,
-            _selection.Height);
+        Point screenTopLeft = PointToScreen(_selection.Location);
+        Point screenBottomRight = PointToScreen(new Point(_selection.Right, _selection.Bottom));
+        Rectangle virtualScreen = SystemInformation.VirtualScreen;
+        int left = Math.Max(virtualScreen.Left, screenTopLeft.X - 2);
+        int top = Math.Max(virtualScreen.Top, screenTopLeft.Y - 2);
+        int right = Math.Min(virtualScreen.Right, screenBottomRight.X + 2);
+        int bottom = Math.Min(virtualScreen.Bottom, screenBottomRight.Y + 2);
+        SelectedRegion = Rectangle.FromLTRB(left, top, right, bottom);
         DialogResult = DialogResult.OK;
         Close();
     }

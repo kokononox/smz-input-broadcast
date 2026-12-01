@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Drawing;
+using System.Text.Json;
 using System.IO;
 using System.IO.Ports;
 using System.Runtime.InteropServices;
@@ -39,6 +40,7 @@ internal sealed class MainForm : Form
     private readonly Button _stop = new() { Text = "STOP / release", AutoSize = true, Enabled = false };
     private readonly Button _selectSmzLine = new() { Text = "Select SMZDATA line", AutoSize = true };
     private readonly Button _clearSmzLine = new() { Text = "Clear screen source", AutoSize = true };
+    private readonly Button _configureHotkeys = new() { Text = "Hotkeys…", AutoSize = true };
     private readonly Label _smzSourceStatus = new()
     {
         AutoSize = true,
@@ -75,6 +77,10 @@ internal sealed class MainForm : Form
     private int? _lastForwardedSmzSequence;
     private int _smzReadInProgress;
     private static readonly TimeSpan SmzScreenSampleMaxAge = TimeSpan.FromMilliseconds(750);
+    private Dictionary<ProgramHotkeyAction, Keys> _hotkeyBindings = HotkeySettingsForm.CreateDefaults();
+    private static string HotkeySettingsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "SMZ", "MirrorMaster.settings.json");
 
     public MainForm()
     {
@@ -107,6 +113,7 @@ internal sealed class MainForm : Form
         var screenSource = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         screenSource.Controls.Add(_selectSmzLine);
         screenSource.Controls.Add(_clearSmzLine);
+        screenSource.Controls.Add(_configureHotkeys);
         screenSource.Controls.Add(_smzSourceStatus);
         root.Controls.Add(connection, 0, 0);
         root.Controls.Add(actions, 0, 1);
@@ -121,11 +128,13 @@ internal sealed class MainForm : Form
         _stop.Click += (_, _) => StopBroadcast();
         _selectSmzLine.Click += (_, _) => SelectSmzLine();
         _clearSmzLine.Click += (_, _) => ClearSmzLine();
+        _configureHotkeys.Click += (_, _) => ConfigureHotkeys();
         Shown += (_, _) => RefreshPorts();
         FormClosing += (_, _) => Disconnect();
         _rawBuffer = Marshal.AllocHGlobal(256);
         InitializeSmzScreenSource();
         InitializeCoordinateSource();
+        LoadHotkeys();
     }
 
     private void RefreshPorts()
@@ -283,6 +292,83 @@ internal sealed class MainForm : Form
             (uint)Marshal.SizeOf<RawInputDevice>());
     }
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        foreach (var binding in _hotkeyBindings)
+        {
+            if (binding.Value != Keys.None && binding.Value == keyData)
+            {
+                RunHotkeyAction(binding.Key);
+                return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void RunHotkeyAction(ProgramHotkeyAction action)
+    {
+        switch (action)
+        {
+            case ProgramHotkeyAction.RefreshPorts: _refresh.PerformClick(); break;
+            case ProgramHotkeyAction.ToggleConnection: _connect.PerformClick(); break;
+            case ProgramHotkeyAction.StartBroadcast: _start.PerformClick(); break;
+            case ProgramHotkeyAction.StopBroadcast: _stop.PerformClick(); break;
+            case ProgramHotkeyAction.SelectSmzLine: _selectSmzLine.PerformClick(); break;
+            case ProgramHotkeyAction.ClearSmzLine: _clearSmzLine.PerformClick(); break;
+        }
+    }
+
+    private void ConfigureHotkeys()
+    {
+        if (_capturing)
+        {
+            SetStatus("Stop broadcasting before editing shortcut settings.");
+            return;
+        }
+        using var dialog = new HotkeySettingsForm(_hotkeyBindings);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _hotkeyBindings = dialog.Bindings.ToDictionary(pair => pair.Key, pair => pair.Value);
+        try
+        {
+            string directory = Path.GetDirectoryName(HotkeySettingsPath)!;
+            Directory.CreateDirectory(directory);
+            var serialized = _hotkeyBindings.ToDictionary(pair => pair.Key.ToString(), pair => (int)pair.Value);
+            File.WriteAllText(HotkeySettingsPath, JsonSerializer.Serialize(serialized, new JsonSerializerOptions { WriteIndented = true }));
+            SetStatus("Shortcut bindings saved. They work while MirrorMaster is focused.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Shortcuts applied for this session but could not be saved: " + ex.Message);
+        }
+    }
+
+    private void LoadHotkeys()
+    {
+        if (!File.Exists(HotkeySettingsPath)) return;
+        try
+        {
+            var stored = JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText(HotkeySettingsPath));
+            if (stored is null) return;
+            var loaded = HotkeySettingsForm.CreateDefaults();
+            foreach (var pair in stored)
+            {
+                if (!Enum.TryParse(pair.Key, ignoreCase: true, out ProgramHotkeyAction action) ||
+                    !Enum.IsDefined(action)) continue;
+                var binding = (Keys)pair.Value;
+                if (HotkeySettingsForm.IsValidBinding(binding)) loaded[action] = binding;
+            }
+            var active = loaded.Where(pair => pair.Value != Keys.None)
+                .GroupBy(pair => pair.Value).ToArray();
+            foreach (var duplicate in active.Where(group => group.Count() > 1))
+                foreach (var pair in duplicate.Skip(1)) loaded[pair.Key] = Keys.None;
+            _hotkeyBindings = loaded;
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Saved shortcut settings could not be loaded; defaults are active: " + ex.Message);
+        }
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WmHotkey && m.WParam.ToInt32() == HotkeyId)
@@ -423,8 +509,12 @@ internal sealed class MainForm : Form
         try
         {
             using var selector = new ScreenRegionSelector();
-            if (selector.ShowDialog() == DialogResult.OK)
-                selected = selector.SelectedRegion;
+            if (selector.ShowDialog() == DialogResult.OK && selector.SelectedRegion is Rectangle region)
+                selected = region;
+        }
+        catch (Exception ex)
+        {
+            SetSmzSourceStatus("Screen selection failed: " + ex.Message, Color.Firebrick);
         }
         finally
         {
@@ -449,7 +539,7 @@ internal sealed class MainForm : Form
             _lastForwardedSmzSequence = null;
         }
         _smzOcrTimer?.Start();
-        SetSmzSourceStatus("Region selected; waiting for the first fresh SMZDATA sample…", Color.DarkOrange);
+        SetSmzSourceStatus($"Region selected ({region.Width}×{region.Height}); waiting for SMZDATA…", Color.DarkOrange);
     }
 
     private void ClearSmzLine()

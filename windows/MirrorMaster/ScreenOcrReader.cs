@@ -23,9 +23,9 @@ internal sealed class ScreenOcrReader
 
     internal async Task<string> ReadAsync(Rectangle screenRegion)
     {
-        if (screenRegion.Width is < 120 or > 2400 || screenRegion.Height is < 10 or > 120)
+        if (screenRegion.Width is < 84 or > 2004 || screenRegion.Height is < 8 or > 104)
             throw new ArgumentOutOfRangeException(nameof(screenRegion),
-                "Select only the SMZDATA row (120–2400 pixels wide and 10–120 pixels high).");
+                "Select only the SMZDATA row (80–2000 pixels wide and 4–100 pixels high).");
 
         using var captured = new Bitmap(screenRegion.Width, screenRegion.Height, PixelFormat.Format32bppArgb);
         using (Graphics graphics = Graphics.FromImage(captured))
