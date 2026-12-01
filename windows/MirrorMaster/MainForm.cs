@@ -16,6 +16,7 @@ internal sealed class MainForm : Form
     private const int WmInput = 0x00FF;
     private const int WmHotkey = 0x0312;
     private const int HotkeyId = 0x534D;
+    private const int UserHotkeyIdBase = 0x5600;
     private const uint RidInput = 0x10000003;
     private const uint RidevRemove = 0x00000001;
     private const uint RidevInputSink = 0x00000100;
@@ -30,7 +31,7 @@ internal sealed class MainForm : Form
     private const ushort Button4Down = 0x0040, Button4Up = 0x0080;
     private const ushort Button5Down = 0x0100, Button5Up = 0x0200;
     private const ushort Wheel = 0x0400, HorizontalWheel = 0x0800;
-    private const uint ModControl = 0x0002, ModShift = 0x0004;
+    private const uint ModAlt = 0x0001, ModControl = 0x0002, ModShift = 0x0004, ModNoRepeat = 0x4000;
     private const uint VkF12 = 0x7B;
 
     private readonly ComboBox _ports = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
@@ -52,7 +53,7 @@ internal sealed class MainForm : Form
     {
         AutoSize = true,
         MaximumSize = new Size(840, 0),
-        Text = "Broadcast is off. Select the visible SMZDATA line for screen mode; WoW must be windowed/borderless and unobstructed. Otherwise C:\\temp\\smz_coords.txt remains available. Ctrl+Shift+F12 is the emergency stop."
+        Text = "Broadcast is off. Select the visible SMZDATA line for screen mode; WoW must be windowed/borderless and unobstructed. Otherwise C:\\temp\\smz_coords.txt remains available. Configurable shortcuts are global; Ctrl+Shift+F12 is the emergency stop."
     };
 
     private SerialPort? _serial;
@@ -63,6 +64,7 @@ internal sealed class MainForm : Form
     private byte _modifiers;
     private byte _mouseButtons;
     private bool _absolutePositionReady;
+    private bool _emergencyStopHotkeyRegistered;
     private int _absoluteX, _absoluteY;
     private const string CoordinateSourcePath = @"C:\temp\smz_coords.txt";
     private readonly object _coordinateLock = new();
@@ -78,6 +80,7 @@ internal sealed class MainForm : Form
     private int _smzReadInProgress;
     private static readonly TimeSpan SmzScreenSampleMaxAge = TimeSpan.FromMilliseconds(750);
     private Dictionary<ProgramHotkeyAction, Keys> _hotkeyBindings = HotkeySettingsForm.CreateDefaults();
+    private readonly Dictionary<int, ProgramHotkeyAction> _registeredUserHotkeys = new();
     private static string HotkeySettingsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "SMZ", "MirrorMaster.settings.json");
@@ -130,11 +133,16 @@ internal sealed class MainForm : Form
         _clearSmzLine.Click += (_, _) => ClearSmzLine();
         _configureHotkeys.Click += (_, _) => ConfigureHotkeys();
         Shown += (_, _) => RefreshPorts();
-        FormClosing += (_, _) => Disconnect();
+        FormClosing += (_, _) =>
+        {
+            UnregisterConfiguredHotkeys();
+            Disconnect();
+        };
         _rawBuffer = Marshal.AllocHGlobal(256);
         InitializeSmzScreenSource();
         InitializeCoordinateSource();
         LoadHotkeys();
+        if (RegisterConfiguredHotkeys() is string hotkeyWarning) SetStatus(hotkeyWarning);
     }
 
     private void RefreshPorts()
@@ -220,7 +228,8 @@ internal sealed class MainForm : Form
         _capturing = true;
         lock (_smzDataLock) _lastForwardedSmzSequence = null;
         SendCoordinateFile();
-        bool hotkeyOk = RegisterHotKey(Handle, HotkeyId, ModControl | ModShift, VkF12);
+        bool hotkeyOk = RegisterHotKey(Handle, HotkeyId, ModControl | ModShift | ModNoRepeat, VkF12);
+        _emergencyStopHotkeyRegistered = hotkeyOk;
         _start.Enabled = false;
         _stop.Enabled = true;
         SetStatus(hotkeyOk
@@ -233,7 +242,11 @@ internal sealed class MainForm : Form
         if (!_capturing) return;
         _capturing = false;
         UnregisterRawInput();
-        UnregisterHotKey(Handle, HotkeyId);
+        if (_emergencyStopHotkeyRegistered)
+        {
+            UnregisterHotKey(Handle, HotkeyId);
+            _emergencyStopHotkeyRegistered = false;
+        }
         Array.Clear(_keysDown);
         _modifiers = 0;
         _mouseButtons = 0;
@@ -296,7 +309,9 @@ internal sealed class MainForm : Form
     {
         foreach (var binding in _hotkeyBindings)
         {
-            if (binding.Value != Keys.None && binding.Value == keyData)
+            int id = UserHotkeyIdBase + (int)binding.Key;
+            if (binding.Value != Keys.None && binding.Value == keyData &&
+                !_registeredUserHotkeys.ContainsKey(id))
             {
                 RunHotkeyAction(binding.Key);
                 return true;
@@ -325,21 +340,58 @@ internal sealed class MainForm : Form
             SetStatus("Stop broadcasting before editing shortcut settings.");
             return;
         }
+        UnregisterConfiguredHotkeys();
         using var dialog = new HotkeySettingsForm(_hotkeyBindings);
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            if (RegisterConfiguredHotkeys() is string warning) SetStatus(warning);
+            return;
+        }
         _hotkeyBindings = dialog.Bindings.ToDictionary(pair => pair.Key, pair => pair.Value);
+        string? saveWarning = null;
         try
         {
             string directory = Path.GetDirectoryName(HotkeySettingsPath)!;
             Directory.CreateDirectory(directory);
             var serialized = _hotkeyBindings.ToDictionary(pair => pair.Key.ToString(), pair => (int)pair.Value);
             File.WriteAllText(HotkeySettingsPath, JsonSerializer.Serialize(serialized, new JsonSerializerOptions { WriteIndented = true }));
-            SetStatus("Shortcut bindings saved. They work while MirrorMaster is focused.");
         }
         catch (Exception ex)
         {
-            SetStatus("Shortcuts applied for this session but could not be saved: " + ex.Message);
+            saveWarning = "Shortcuts applied for this session but could not be saved: " + ex.Message;
         }
+        string? registrationWarning = RegisterConfiguredHotkeys();
+        SetStatus(registrationWarning ?? saveWarning ?? "Global shortcuts saved and active.");
+    }
+
+    private string? RegisterConfiguredHotkeys()
+    {
+        UnregisterConfiguredHotkeys();
+        var unavailable = new List<string>();
+        foreach (var binding in _hotkeyBindings)
+        {
+            if (binding.Value == Keys.None) continue;
+            int id = UserHotkeyIdBase + (int)binding.Key;
+            uint modifiers = ModNoRepeat;
+            if ((binding.Value & Keys.Control) != 0) modifiers |= ModControl;
+            if ((binding.Value & Keys.Alt) != 0) modifiers |= ModAlt;
+            if ((binding.Value & Keys.Shift) != 0) modifiers |= ModShift;
+            uint virtualKey = (uint)(binding.Value & Keys.KeyCode);
+            if (RegisterHotKey(Handle, id, modifiers, virtualKey))
+                _registeredUserHotkeys[id] = binding.Key;
+            else
+                unavailable.Add(binding.Key.ToString());
+        }
+        return unavailable.Count == 0
+            ? null
+            : "Some global shortcuts are already in use and could not be registered: " + string.Join(", ", unavailable) + ".";
+    }
+
+    private void UnregisterConfiguredHotkeys()
+    {
+        foreach (int id in _registeredUserHotkeys.Keys)
+            UnregisterHotKey(Handle, id);
+        _registeredUserHotkeys.Clear();
     }
 
     private void LoadHotkeys()
@@ -371,10 +423,19 @@ internal sealed class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WmHotkey && m.WParam.ToInt32() == HotkeyId)
+        if (m.Msg == WmHotkey)
         {
-            StopBroadcast();
-            return;
+            int id = m.WParam.ToInt32();
+            if (id == HotkeyId)
+            {
+                StopBroadcast();
+                return;
+            }
+            if (_registeredUserHotkeys.TryGetValue(id, out ProgramHotkeyAction action))
+            {
+                RunHotkeyAction(action);
+                return;
+            }
         }
         if (m.Msg == WmInput && _capturing)
             ProcessRawInput(m.LParam);

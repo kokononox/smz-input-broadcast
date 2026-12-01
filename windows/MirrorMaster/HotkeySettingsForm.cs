@@ -22,7 +22,7 @@ internal sealed class HotkeySettingsForm : Form
     {
         AutoSize = true,
         MaximumSize = new Size(560, 0),
-        Text = "Shortcuts work while MirrorMaster is focused. Ctrl+Shift+F12 remains the global emergency stop."
+        Text = "Shortcuts work globally and are intercepted by Windows, even when MirrorMaster is in the background. Ctrl+Shift+F12 remains the emergency stop."
     };
     private ProgramHotkeyAction? _capturingAction;
 
@@ -159,7 +159,7 @@ internal sealed class HotkeySettingsForm : Form
         if (e.KeyCode == Keys.Escape)
         {
             _capturingAction = null;
-            _hint.Text = "Capture cancelled. Shortcuts work while MirrorMaster is focused.";
+            _hint.Text = "Capture cancelled. Shortcuts work globally when saved.";
             return;
         }
         if (e.KeyCode is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin)
@@ -182,7 +182,7 @@ internal sealed class HotkeySettingsForm : Form
 
         SetBinding(action, combination);
         _capturingAction = null;
-        _hint.Text = "Shortcut set. Save to apply it; shortcuts work while MirrorMaster is focused.";
+        _hint.Text = "Shortcut set. Save to apply it globally. Avoid combinations used by other apps.";
     }
 
     private void SetBinding(ProgramHotkeyAction action, Keys binding)
