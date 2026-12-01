@@ -8,7 +8,7 @@ internal sealed class ScreenRegionSelector : Form
     private Point _start;
     private Rectangle _selection;
     private bool _dragging;
-    private string _hint = "Drag a tight box around the SMZDATA row. Esc cancels.";
+    private string _hint = "Drag around the FULL SMZDATA row (label through checksum); hold left button. Esc cancels.";
     private bool _invalidSelection;
 
     internal Rectangle? SelectedRegion { get; private set; }
@@ -64,6 +64,7 @@ internal sealed class ScreenRegionSelector : Form
         base.OnMouseMove(e);
         if (!_dragging) return;
         _selection = MakeRectangle(_start, e.Location);
+        _hint = $"Full SMZDATA line — release to capture ({_selection.Width}×{_selection.Height}px); Esc cancels.";
         Invalidate();
     }
 
@@ -77,7 +78,7 @@ internal sealed class ScreenRegionSelector : Form
         if (_selection.Width is < 80 or > 2000 || _selection.Height is < 4 or > 100)
         {
             _invalidSelection = true;
-            _hint = "Box rejected. Drag 80–2000 px wide and 4–100 px high; try again.";
+            _hint = $"Box rejected ({_selection.Width}×{_selection.Height}px). Need 80–2000 px wide and 4–100 px high; drag the full row.";
             Invalidate();
             return;
         }

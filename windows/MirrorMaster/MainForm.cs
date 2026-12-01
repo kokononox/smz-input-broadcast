@@ -567,6 +567,7 @@ internal sealed class MainForm : Form
         FormWindowState previousState = WindowState;
         Hide();
         Rectangle? selected = null;
+        string? selectionError = null;
         try
         {
             using var selector = new ScreenRegionSelector();
@@ -575,7 +576,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            SetSmzSourceStatus("Screen selection failed: " + ex.Message, Color.Firebrick);
+            selectionError = "Screen selection failed: " + ex.Message;
         }
         finally
         {
@@ -587,7 +588,13 @@ internal sealed class MainForm : Form
             }
         }
 
-        if (selected is not Rectangle region) return;
+        if (selected is not Rectangle region)
+        {
+            SetSmzSourceStatus(
+                selectionError ?? "No region was captured. In the overlay, hold the left mouse button and drag around the FULL SMZDATA line; Esc cancels.",
+                selectionError is null ? Color.DarkOrange : Color.Firebrick);
+            return;
+        }
         if (_smzOcrReader is null)
         {
             SetSmzSourceStatus("Windows OCR is unavailable. Check Windows language/OCR settings.", Color.Firebrick);
@@ -600,7 +607,7 @@ internal sealed class MainForm : Form
             _lastForwardedSmzSequence = null;
         }
         _smzOcrTimer?.Start();
-        SetSmzSourceStatus($"Region selected ({region.Width}×{region.Height}); waiting for SMZDATA…", Color.DarkOrange);
+        SetSmzSourceStatus($"Region selected ({region.Width}×{region.Height}px); waiting for readable SMZDATA…", Color.DarkOrange);
     }
 
     private void ClearSmzLine()
