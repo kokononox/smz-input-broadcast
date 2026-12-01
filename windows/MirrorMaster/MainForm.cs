@@ -509,8 +509,8 @@ internal sealed class MainForm : Form
         try
         {
             using var selector = new ScreenRegionSelector();
-            if (selector.ShowDialog() == DialogResult.OK && selector.SelectedRegion is Rectangle region)
-                selected = region;
+            if (selector.ShowDialog() == DialogResult.OK && selector.SelectedRegion is Rectangle pickedRegion)
+                selected = pickedRegion;
         }
         catch (Exception ex)
         {
