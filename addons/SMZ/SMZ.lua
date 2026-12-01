@@ -231,7 +231,7 @@ local function CreatePanel()
 
     local note = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     note:SetPoint("TOPLEFT", coordinates, "BOTTOMLEFT", 0, -5)
-    note:SetText("Collector only: local game data; no live bridge is connected.")
+    note:SetText("Optional: MirrorMaster can read the visible SMZDATA row.")
     note:SetTextColor(1, 0.75, 0.25)
     frame.NoteText = note
 
