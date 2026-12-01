@@ -41,6 +41,8 @@ internal sealed class MainForm : Form
     private readonly Button _stop = new() { Text = "STOP / release", AutoSize = true, Enabled = false };
     private readonly Button _selectSmzLine = new() { Text = "Select SMZDATA line", AutoSize = true };
     private readonly Button _clearSmzLine = new() { Text = "Clear screen source", AutoSize = true };
+    private readonly Button _selectMacroFile = new() { Text = "Select macro file…", AutoSize = true };
+    private readonly Button _clearMacroFile = new() { Text = "Clear macro source", AutoSize = true };
     private readonly Button _configureHotkeys = new() { Text = "Hotkeys…", AutoSize = true };
     private readonly Label _smzSourceStatus = new()
     {
@@ -53,7 +55,7 @@ internal sealed class MainForm : Form
     {
         AutoSize = true,
         MaximumSize = new Size(840, 0),
-        Text = "Broadcast is off. Select the visible SMZDATA line for screen mode; WoW must be windowed/borderless and unobstructed. Otherwise C:\\temp\\smz_coords.txt remains available. Configurable shortcuts are global; Ctrl+Shift+F12 is the emergency stop."
+        Text = "Broadcast is off. Choose the visible SMZDATA row or select WoW's macro cache file for the non-OCR test. Macro output updates only out of combat. C:\\temp\\smz_coords.txt remains available. Ctrl+Shift+F12 is the emergency stop."
     };
 
     private SerialPort? _serial;
@@ -73,12 +75,16 @@ internal sealed class MainForm : Form
     private int? _lastCoordinateMapId, _lastCoordinateX, _lastCoordinateY, _lastCoordinateZ;
     private readonly object _smzDataLock = new();
     private Rectangle? _smzCaptureRegion;
+    private string? _macroFilePath;
+    private SmzScreenSample? _latestMacroSample;
+    private int? _lastForwardedMacroSequence;
     private ScreenOcrReader? _smzOcrReader;
     private System.Windows.Forms.Timer? _smzOcrTimer;
     private SmzScreenSample? _latestSmzSample;
     private int? _lastForwardedSmzSequence;
     private int _smzReadInProgress;
     private static readonly TimeSpan SmzScreenSampleMaxAge = TimeSpan.FromMilliseconds(750);
+    private static readonly TimeSpan SmzMacroSampleMaxAge = TimeSpan.FromMilliseconds(1500);
     private Dictionary<ProgramHotkeyAction, Keys> _hotkeyBindings = HotkeySettingsForm.CreateDefaults();
     private readonly Dictionary<int, ProgramHotkeyAction> _registeredUserHotkeys = new();
     private static string HotkeySettingsPath => Path.Combine(
@@ -116,6 +122,8 @@ internal sealed class MainForm : Form
         var screenSource = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         screenSource.Controls.Add(_selectSmzLine);
         screenSource.Controls.Add(_clearSmzLine);
+        screenSource.Controls.Add(_selectMacroFile);
+        screenSource.Controls.Add(_clearMacroFile);
         screenSource.Controls.Add(_configureHotkeys);
         screenSource.Controls.Add(_smzSourceStatus);
         root.Controls.Add(connection, 0, 0);
@@ -131,6 +139,8 @@ internal sealed class MainForm : Form
         _stop.Click += (_, _) => StopBroadcast();
         _selectSmzLine.Click += (_, _) => SelectSmzLine();
         _clearSmzLine.Click += (_, _) => ClearSmzLine();
+        _selectMacroFile.Click += (_, _) => SelectMacroFile();
+        _clearMacroFile.Click += (_, _) => ClearMacroFile();
         _configureHotkeys.Click += (_, _) => ConfigureHotkeys();
         Shown += (_, _) => RefreshPorts();
         FormClosing += (_, _) =>
@@ -207,6 +217,12 @@ internal sealed class MainForm : Form
         {
             SetSmzSourceStatus("Screen source is not fresh/valid yet. Keep the SMZDATA row visible and wait for a live read.", Color.DarkOrange);
             SetStatus("Broadcast was not started: waiting for a fresh, valid outdoor SMZ sample.");
+            return;
+        }
+        if (GetMacroFilePath() is not null && !TryGetFreshMacroSample(out _))
+        {
+            SetSmzSourceStatus("Macro file has no fresh, valid SMZDATA payload. Enable /smzcoord macro on out of combat and wait for LIVE.", Color.DarkOrange);
+            SetStatus("Broadcast was not started: waiting for a fresh macro-file sample.");
             return;
         }
         var answer = MessageBox.Show(
@@ -567,7 +583,6 @@ internal sealed class MainForm : Form
         FormWindowState previousState = WindowState;
         Hide();
         Rectangle? selected = null;
-        string? selectionError = null;
         try
         {
             using var selector = new ScreenRegionSelector();
@@ -576,7 +591,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            selectionError = "Screen selection failed: " + ex.Message;
+            SetSmzSourceStatus("Screen selection failed: " + ex.Message, Color.Firebrick);
         }
         finally
         {
@@ -588,13 +603,7 @@ internal sealed class MainForm : Form
             }
         }
 
-        if (selected is not Rectangle region)
-        {
-            SetSmzSourceStatus(
-                selectionError ?? "No region was captured. In the overlay, hold the left mouse button and drag around the FULL SMZDATA line; Esc cancels.",
-                selectionError is null ? Color.DarkOrange : Color.Firebrick);
-            return;
-        }
+        if (selected is not Rectangle region) return;
         if (_smzOcrReader is null)
         {
             SetSmzSourceStatus("Windows OCR is unavailable. Check Windows language/OCR settings.", Color.Firebrick);
@@ -605,9 +614,12 @@ internal sealed class MainForm : Form
             _smzCaptureRegion = region;
             _latestSmzSample = null;
             _lastForwardedSmzSequence = null;
+            _macroFilePath = null;
+            _latestMacroSample = null;
+            _lastForwardedMacroSequence = null;
         }
         _smzOcrTimer?.Start();
-        SetSmzSourceStatus($"Region selected ({region.Width}×{region.Height}px); waiting for readable SMZDATA…", Color.DarkOrange);
+        SetSmzSourceStatus($"Region selected ({region.Width}×{region.Height}); waiting for SMZDATA…", Color.DarkOrange);
     }
 
     private void ClearSmzLine()
@@ -627,9 +639,94 @@ internal sealed class MainForm : Form
         SetSmzSourceStatus("SMZ screen source cleared; file input is active if available.", SystemColors.ControlText);
     }
 
+    private void SelectMacroFile()
+    {
+        if (_capturing)
+        {
+            SetStatus("Stop broadcasting before changing the coordinate source.");
+            return;
+        }
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Select the WoW macro cache file",
+            Filter = "WoW macro cache (macros-cache.txt)|macros-cache.txt|Text files (*.txt)|*.txt|All files (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = false,
+            FileName = "macros-cache.txt"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        _smzOcrTimer?.Stop();
+        lock (_smzDataLock)
+        {
+            _macroFilePath = dialog.FileName;
+            _latestMacroSample = null;
+            _lastForwardedMacroSequence = null;
+            _smzCaptureRegion = null;
+            _latestSmzSample = null;
+            _lastForwardedSmzSequence = null;
+        }
+        PollMacroFile();
+        UpdateSmzSourceStatus();
+        SetStatus("Macro file selected. Waiting for live SMZDATA updates; the file is read-only in MirrorMaster.");
+    }
+
+    private void ClearMacroFile()
+    {
+        if (_capturing)
+        {
+            SetStatus("Stop broadcasting before changing the coordinate source.");
+            return;
+        }
+        lock (_smzDataLock)
+        {
+            _macroFilePath = null;
+            _latestMacroSample = null;
+            _lastForwardedMacroSequence = null;
+        }
+        UpdateSmzSourceStatus();
+        SetStatus("Macro file source cleared.");
+    }
+
+    private string? GetMacroFilePath()
+    {
+        lock (_smzDataLock) return _macroFilePath;
+    }
+
+    private void PollMacroFile()
+    {
+        string? path = GetMacroFilePath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        long capturedAt = Stopwatch.GetTimestamp();
+        if (!SmzMacroFileReader.TryRead(path, capturedAt, out SmzScreenSample? sample) || sample is null)
+            return;
+
+        lock (_smzDataLock)
+        {
+            SmzScreenSample? previous = _latestMacroSample;
+            if (previous is not null && previous.Sequence == sample.Sequence && previous.MapId == sample.MapId &&
+                previous.XHundredths == sample.XHundredths && previous.YHundredths == sample.YHundredths &&
+                previous.ZHundredths == sample.ZHundredths && previous.FacingHundredths == sample.FacingHundredths &&
+                previous.InWorld == sample.InWorld && previous.InstanceKnown == sample.InstanceKnown &&
+                previous.InInstance == sample.InInstance && previous.PositionValid == sample.PositionValid &&
+                previous.FacingValid == sample.FacingValid)
+                return;
+            _latestMacroSample = sample;
+        }
+    }
+
     private Rectangle? GetSmzCaptureRegion()
     {
         lock (_smzDataLock) return _smzCaptureRegion;
+    }
+
+    private bool TryGetFreshMacroSample(out SmzScreenSample? sample)
+    {
+        lock (_smzDataLock) sample = _latestMacroSample;
+        return sample is not null && sample.CanForward &&
+               sample.AgeMilliseconds <= SmzMacroSampleMaxAge.TotalMilliseconds;
     }
 
     private bool TryGetFreshSmzSample(out SmzScreenSample? sample)
@@ -676,11 +773,48 @@ internal sealed class MainForm : Form
 
     private void UpdateSmzSourceStatus()
     {
-        if (GetSmzCaptureRegion() is null)
+        Rectangle? region = GetSmzCaptureRegion();
+        if (region is null)
         {
-            SetSmzSourceStatus("SMZ screen source: not selected", SystemColors.ControlText);
+            string? macroPath = GetMacroFilePath();
+            if (macroPath is null)
+            {
+                SetSmzSourceStatus("SMZ source: not selected (screen OCR, macro file, or legacy coordinate file).", SystemColors.ControlText);
+                return;
+            }
+
+            SmzScreenSample? macroSample;
+            lock (_smzDataLock) macroSample = _latestMacroSample;
+            if (macroSample is null)
+            {
+                SetSmzSourceStatus("Macro file selected; waiting for a valid SMZDATA payload. In WoW run /smzcoord macro on out of combat.", Color.DarkOrange);
+                return;
+            }
+            double macroAge = macroSample.AgeMilliseconds;
+            if (macroAge > SmzMacroSampleMaxAge.TotalMilliseconds)
+            {
+                SetSmzSourceStatus($"SMZ macro source STALE ({macroAge:F0} ms); coordinate sending is paused.", Color.Firebrick);
+                return;
+            }
+            if (!macroSample.CanForward)
+            {
+                string reason = !macroSample.InWorld ? "not in world" :
+                    !macroSample.InstanceKnown ? "instance state unknown" :
+                    macroSample.InInstance ? "inside an instance" :
+                    !macroSample.PositionValid ? "no valid 2D position" : "invalid map";
+                SetSmzSourceStatus($"SMZ macro #{macroSample.Sequence} read, not forwarding: {reason}.", Color.DarkOrange);
+                return;
+            }
+
+            string macroFacing = macroSample.FacingValid
+                ? (macroSample.FacingHundredths / 100.0).ToString("F1", CultureInfo.InvariantCulture) + "°"
+                : "n/a";
+            SetSmzSourceStatus(
+                $"SMZ MACRO LIVE #{macroSample.Sequence} | map {macroSample.MapId} | X {macroSample.XHundredths / 100.0:F2} | Y {macroSample.YHundredths / 100.0:F2} | facing {macroFacing} | {macroAge:F0} ms",
+                Color.ForestGreen);
             return;
         }
+
         if (_smzOcrReader is null)
         {
             SetSmzSourceStatus("Windows OCR unavailable; screen source is disabled.", Color.Firebrick);
@@ -715,7 +849,7 @@ internal sealed class MainForm : Form
             ? (sample.FacingHundredths / 100.0).ToString("F1", CultureInfo.InvariantCulture) + "°"
             : "n/a";
         SetSmzSourceStatus(
-            $"SMZ LIVE #{sample.Sequence} | map {sample.MapId} | X {sample.XHundredths / 100.0:F2} | Y {sample.YHundredths / 100.0:F2} | facing {facing} | {age:F0} ms",
+            $"SMZ LIVE #{sample.Sequence} read from screen | map {sample.MapId} | X {sample.XHundredths / 100.0:F2} | Y {sample.YHundredths / 100.0:F2} | facing {facing} | {age:F0} ms",
             Color.ForestGreen);
     }
 
@@ -748,8 +882,35 @@ internal sealed class MainForm : Form
         _transport.EnqueueCoordinate(sample.MapId, sample.XHundredths, sample.YHundredths, sample.ZHundredths);
     }
 
+    private void SendMacroFileSample()
+    {
+        if (_transport is null || !TryGetFreshMacroSample(out SmzScreenSample? sample) || sample is null)
+        {
+            UpdateSmzSourceStatus();
+            return;
+        }
+
+        lock (_smzDataLock)
+        {
+            if (_lastForwardedMacroSequence == sample.Sequence) return;
+            _lastForwardedMacroSequence = sample.Sequence;
+        }
+        _transport.EnqueueCoordinate(sample.MapId, sample.XHundredths, sample.YHundredths, sample.ZHundredths);
+    }
+
     private void InitializeCoordinateSource()
     {
+        // Polling is also used by the macro-cache experiment, so it must not depend
+        // on the optional legacy C:\temp file watcher being available.
+        _coordinateRefreshTimer = new System.Windows.Forms.Timer { Interval = 100 };
+        _coordinateRefreshTimer.Tick += (_, _) =>
+        {
+            PollMacroFile();
+            UpdateSmzSourceStatus();
+            SendCoordinateFile(force: true);
+        };
+        _coordinateRefreshTimer.Start();
+
         string directory = Path.GetDirectoryName(CoordinateSourcePath)!;
         try
         {
@@ -764,21 +925,12 @@ internal sealed class MainForm : Form
             _coordinateWatcher.Renamed += (_, _) => SendCoordinateFile();
             _coordinateWatcher.Error += (_, e) => SetStatus("Coordinate file watcher error: " + e.GetException().Message);
             _coordinateWatcher.EnableRaisingEvents = true;
-
-            // Periodic refresh heals an occasional lost coordinate frame without changing HID state.
-            _coordinateRefreshTimer = new System.Windows.Forms.Timer { Interval = 100 };
-            _coordinateRefreshTimer.Tick += (_, _) =>
-            {
-                UpdateSmzSourceStatus();
-                SendCoordinateFile(force: true);
-            };
-            _coordinateRefreshTimer.Start();
         }
         catch (Exception ex)
         {
             _coordinateWatcher?.Dispose();
             _coordinateWatcher = null;
-            SetStatus("Coordinate file source unavailable: " + ex.Message);
+            SetStatus("Legacy coordinate file watcher unavailable: " + ex.Message);
         }
     }
 
@@ -788,6 +940,11 @@ internal sealed class MainForm : Form
         if (GetSmzCaptureRegion().HasValue)
         {
             SendSmzScreenSample();
+            return;
+        }
+        if (GetMacroFilePath() is not null)
+        {
+            SendMacroFileSample();
             return;
         }
         for (int attempt = 0; attempt < 3; attempt++)
@@ -1180,3 +1337,4 @@ internal sealed class MirrorTransport : IDisposable
         _releaseSent.Dispose();
     }
 }
+

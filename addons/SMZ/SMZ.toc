@@ -2,7 +2,7 @@
 ## Title: SMZ
 ## Notes: Shows local game status and adds a minimap button.
 ## Author: SMZ
-## Version: 0.5.0
+## Version: 0.6.0
 ## Category: Utility
 ## SavedVariables: SMZDB
 SMZ.lua

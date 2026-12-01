@@ -1,11 +1,12 @@
 -- SMZ addon
 -- Retail 12.1.5 diagnostic collector. This addon samples local API data only.
--- This addon never writes files, opens sockets, or talks to serial devices.
--- MirrorMaster can read the visible SMZDATA status row from the local screen.
+-- This addon never writes arbitrary files, opens sockets, or talks to serial devices.
+-- Optional test mode updates one dedicated macro through the game API out of combat.
 
 local ADDON_NAME = ...
 local SAMPLE_INTERVAL = 0.05       -- 20 Hz local status sampling
 local DISPLAY_INTERVAL = 0.10      -- 10 Hz status panel refresh
+local MACRO_UPDATE_INTERVAL = 0.25 -- 4 Hz; only while out of combat
 local TWO_PI = 2 * math.pi
 
 local state = {
@@ -14,6 +15,10 @@ local state = {
     listeners = {},
     ticker = nil,
     displayElapsed = 0,
+    macroTicker = nil,
+    macroOutputEnabled = false,
+    macroLastBody = nil,
+    macroMessageShown = false,
 }
 
 local settings = nil
@@ -136,6 +141,65 @@ local function Sample()
     return snapshot
 end
 
+local function UpdateMacroOutput()
+    if not state.macroOutputEnabled then
+        return
+    end
+
+    -- EditMacro is restricted during combat. Do not attempt writes when combat
+    -- state is unknown, and only ever modify the dedicated SMZLIVE macro.
+    local combatCallOk, inCombat = SafeCall(InCombatLockdown)
+    if not combatCallOk or inCombat then
+        return
+    end
+    if type(GetMacroIndexByName) ~= "function" or type(GetMacroInfo) ~= "function" or
+        type(EditMacro) ~= "function" then
+        if not state.macroMessageShown then
+            print("SMZ: macro APIs unavailable; macro-file output is disabled.")
+            state.macroMessageShown = true
+        end
+        return
+    end
+
+    local macroIndex = GetMacroIndexByName("SMZLIVE")
+    if not macroIndex then
+        if not state.macroMessageShown then
+            print("SMZ: create a dedicated macro named SMZLIVE, then run /smzcoord macro on.")
+            state.macroMessageShown = true
+        end
+        return
+    end
+
+    local payload = panel and panel.ExportText and panel.ExportText:GetText()
+    if type(payload) ~= "string" or not payload:match("^SMZDATA%s+1%s+") then
+        return
+    end
+
+    -- The short payload is stored as a harmless local-string command. MirrorMaster
+    -- scans the macro cache as read-only text; it never edits the file.
+    local body = "/run local SMZLIVE='" .. payload .. "'"
+    if #body > 255 then
+        if not state.macroMessageShown then
+            print("SMZ: macro payload exceeds WoW's 255-character macro body limit.")
+            state.macroMessageShown = true
+        end
+        return
+    end
+    if body == state.macroLastBody then
+        return
+    end
+
+    local macroName, macroIcon = GetMacroInfo(macroIndex)
+    local ok, err = pcall(EditMacro, macroIndex, macroName or "SMZLIVE", macroIcon, body)
+    if ok then
+        state.macroLastBody = body
+        state.macroMessageShown = false
+    elseif not state.macroMessageShown then
+        print("SMZ: could not update SMZLIVE macro: " .. tostring(err))
+        state.macroMessageShown = true
+    end
+end
+
 local function FormatNumber(value, decimals)
     if type(value) ~= "number" then
         return "—"
@@ -231,7 +295,7 @@ local function CreatePanel()
 
     local note = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     note:SetPoint("TOPLEFT", coordinates, "BOTTOMLEFT", 0, -5)
-    note:SetText("Optional: MirrorMaster can read the visible SMZDATA row.")
+    note:SetText("Macro test: create SMZLIVE; /smzcoord macro on (out of combat).")
     note:SetTextColor(1, 0.75, 0.25)
     frame.NoteText = note
 
@@ -551,6 +615,9 @@ local function StartSampling()
     state.ticker = C_Timer.NewTicker(SAMPLE_INTERVAL, function()
         Sample()
     end)
+    if not state.macroTicker then
+        state.macroTicker = C_Timer.NewTicker(MACRO_UPDATE_INTERVAL, UpdateMacroOutput)
+    end
     panel:SetScript("OnUpdate", function(self, elapsed)
         state.displayElapsed = state.displayElapsed + elapsed
         if state.displayElapsed >= DISPLAY_INTERVAL then
@@ -564,6 +631,10 @@ local function StopSampling()
     if state.ticker then
         state.ticker:Cancel()
         state.ticker = nil
+    end
+    if state.macroTicker then
+        state.macroTicker:Cancel()
+        state.macroTicker = nil
     end
 end
 
@@ -613,8 +684,22 @@ SlashCmdList.SMZCOORD = function(message)
     elseif command == "sample" then
         Sample()
         PrintStatus()
+    elseif command == "macro" then
+        local action = (message or ""):lower():match("^%s*%S+%s*(%S*)") or ""
+        if action == "on" then
+            state.macroOutputEnabled = true
+            state.macroLastBody = nil
+            state.macroMessageShown = false
+            print("SMZ: macro-file output enabled; updates are out-of-combat only.")
+            UpdateMacroOutput()
+        elseif action == "off" then
+            state.macroOutputEnabled = false
+            print("SMZ: macro-file output disabled; the last macro value may remain until it becomes stale.")
+        else
+            print("SMZ: macro output is " .. (state.macroOutputEnabled and "ON" or "OFF") .. ". Use /smzcoord macro on|off.")
+        end
     else
-        print("SMZ: /smzcoord [show|hide|toggle|options|status|sample]")
+        print("SMZ: /smzcoord [show|hide|toggle|options|status|sample|macro on|off]")
     end
 end
 
@@ -647,3 +732,4 @@ events:SetScript("OnEvent", function(_, event, addonName)
         UpdatePanel()
     end
 end)
+
