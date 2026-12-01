@@ -21,11 +21,11 @@ jobs:
         run: |
           mkdir -p artifacts
           cd addons
-          zip -r ../artifacts/SMZ-0.6.1.zip SMZ
+          zip -r ../artifacts/SMZ-0.6.2.zip SMZ
       - name: Upload addon ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: SMZ-Addon-0.6.1
-          path: artifacts/SMZ-0.6.1.zip
+          name: SMZ-Addon-0.6.2
+          path: artifacts/SMZ-0.6.2.zip
           if-no-files-found: error
           retention-days: 14

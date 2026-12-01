@@ -19,6 +19,8 @@ local state = {
     macroOutputEnabled = false,
     macroLastBody = nil,
     macroMessageShown = false,
+    logProbeCounter = 0,
+    logProbeStatus = "C_Log probe not run",
 }
 
 local settings = nil
@@ -220,6 +222,28 @@ SetMacroOutputEnabled = function(enabled)
     if UpdatePanel then UpdatePanel() end
 end
 
+local function RunLogProbe()
+    state.logProbeCounter = state.logProbeCounter + 1
+    local marker = string.format("SMZ_CLOG_PROBE_%d_%d", state.logProbeCounter, state.sequence)
+    local logApi = C_Log and C_Log.LogMessage
+
+    if type(logApi) ~= "function" then
+        state.logProbeStatus = "C_Log.LogMessage unavailable"
+        print("SMZ C_Log probe unavailable: C_Log.LogMessage was not found.")
+    else
+        local ok, err = pcall(logApi, marker)
+        if ok then
+            state.logProbeStatus = "Sent marker: " .. marker
+            print("SMZ C_Log probe marker: " .. marker)
+        else
+            state.logProbeStatus = "Call failed; see chat for details"
+            print("SMZ C_Log probe failed: " .. tostring(err))
+        end
+    end
+
+    if UpdatePanel then UpdatePanel() end
+end
+
 local function FormatNumber(value, decimals)
     if type(value) ~= "number" then
         return "—"
@@ -271,7 +295,7 @@ end
 
 local function CreatePanel()
     local frame = CreateFrame("Frame", "SMZFrame", UIParent)
-    frame:SetSize(610, 310)
+    frame:SetSize(610, 340)
     frame:SetPoint("TOP", UIParent, "TOP", 0, -180)
     frame:SetFrameStrata("HIGH")
     frame:EnableMouse(true)
@@ -315,7 +339,7 @@ local function CreatePanel()
 
     local note = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     note:SetPoint("TOPLEFT", coordinates, "BOTTOMLEFT", 0, -5)
-    note:SetText("Macro test: create SMZLIVE, then use Enable / Disable below (out of combat).")
+    note:SetText("Create SMZLIVE for macro test; Test C_Log sends one diagnostic marker.")
     note:SetTextColor(1, 0.75, 0.25)
     frame.NoteText = note
 
@@ -346,13 +370,28 @@ local function CreatePanel()
     end)
     frame.MacroDisableButton = macroDisableButton
 
+    local logProbeButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    logProbeButton:SetSize(96, 24)
+    logProbeButton:SetPoint("LEFT", macroDisableButton, "RIGHT", 6, 0)
+    logProbeButton:SetText("Test C_Log")
+    logProbeButton:SetScript("OnClick", RunLogProbe)
+    frame.LogProbeButton = logProbeButton
+
     local macroOutputStatus = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    macroOutputStatus:SetPoint("LEFT", macroDisableButton, "RIGHT", 10, 0)
-    macroOutputStatus:SetWidth(350)
+    macroOutputStatus:SetPoint("LEFT", logProbeButton, "RIGHT", 10, 0)
+    macroOutputStatus:SetWidth(270)
     macroOutputStatus:SetJustifyH("LEFT")
     macroOutputStatus:SetText("Macro-file test output: OFF")
     macroOutputStatus:SetTextColor(0.72, 0.76, 0.82)
     frame.MacroOutputStatus = macroOutputStatus
+
+    local logProbeStatus = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    logProbeStatus:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -290)
+    logProbeStatus:SetWidth(582)
+    logProbeStatus:SetJustifyH("LEFT")
+    logProbeStatus:SetText(state.logProbeStatus)
+    logProbeStatus:SetTextColor(0.72, 0.76, 0.82)
+    frame.LogProbeStatus = logProbeStatus
 
     local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
     closeButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -2)
@@ -368,6 +407,8 @@ UpdatePanel = function()
     if not panel:IsShown() then
         return
     end
+
+    panel.LogProbeStatus:SetText(state.logProbeStatus)
 
     local macroEnabled = state.macroOutputEnabled == true
     panel.MacroEnableButton:SetEnabled(not macroEnabled)
